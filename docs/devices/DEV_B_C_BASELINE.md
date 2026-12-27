@@ -265,3 +265,32 @@ adb shell "pm list features | grep -E 'vulkan|opengles'"
 ```
 
 > DEV-B 经无线调试采集：先 `adb pair <配对地址:配对端口> <6 位配对码>`，再 `adb connect <连接地址:连接端口>`，多设备并存时用 `adb -s <连接地址:连接端口> shell ...` 指定目标；配对地址与序列号不入库。
+
+---
+
+## 7. PR-B1 门禁输出（2026-12-27，构建机 Windows）
+
+### 7.1 构建环境与产物
+
+| 项 | 值 |
+| :--- | :--- |
+| JDK | Eclipse Adoptium 21.0.7（`JAVA_HOME` 指向 JDK 21） |
+| Gradle | 9.5.0（本机缓存发行版；公开快照未含 `gradle-wrapper.jar`，故直接调用 `gradle`） |
+| AGP / SDK / NDK | AGP 9.3.3 / `compileSdk 36` / NDK `30.0.16248370` |
+| 构建方式 | 工程路径含非 ASCII 字符，AGP 路径检查拦截；通过系统 `subst` 映射为 ASCII 盘符后构建，**未修改 `gradle.properties` 等共享契约文件**，`local.properties` 未入库 |
+| 产物 | `app/build/outputs/apk/qa/app-qa.apk`，`2.8 MiB`，SHA-256 `6422639c87e7822fe2fe36c3bb82f854623fda7118bb44d15abb2f1846d46985` |
+| 原生库 | `lib/arm64-v8a/` 下 7 个 `.so`（`libphantom_binderd`、`gpuprobe`、`gpuslot`、`hw`、`init`、`jni`、`ulx`），本次构建重新编译 |
+
+### 7.2 三项门禁结果
+
+| 门禁 | 结论行 | 备注 |
+| :--- | :--- | :--- |
+| `tools/check_align.sh` | `ALIGN PASS: 15 ELF, all LOAD Align=0x4000`（`assets/` 15 个 Guest 程序）＋ `ALIGN PASS: 7 ELF, all LOAD Align=0x4000`（`lib/arm64-v8a/` 7 个 `.so`，先解包到临时目录再检） | 本机 Info-ZIP 对 APK 内 `lib/*` 通配匹配失败，故对解包出的 `.so` 单独复检；合计 22 个 ELF 全部 `0x4000` |
+| `tools/redline_scan.sh` | `REDLINE PASS` | — |
+| `tools/verify_prerelease.sh` | `PRERELEASE 结论：REVIEW（FAIL=0 BLOCKED=0）` | 3 项 `REVIEW` 均为仓库既有：检查2 疑似写死假数据 2 处（`binderd_test.c:666-667` 的 `dummy`）、检查5 硬编码秘密 9 处（`rootwalk_test.c` 的 `/etc/passwd` 测试用例等关键字命中）、检查5 `system/popen` 1 处（`props_test.c:180`）；与 `docs/PHASE1_HANDOVER.md` 的记录一致，本次仅新增文档，**无新增 REVIEW** |
+| 宿主单测（`overlay_test` / `gpu_proto_test` / `backend_test`） | 未运行 | 本次未改动 `native/include/pc/*.h`，按计划书 §4.3 无需编跑 |
+
+### 7.3 脱敏复查
+
+- 文档中无设备序列号、无本机绝对路径、无配对地址与端口；`adb devices` 原始输出未入库。
+- 未向 `wts112/phantomcore-public` 推送或提交任何内容；全部改动仅在 fork 的 `adapt/devbc-baseline` 分支。
