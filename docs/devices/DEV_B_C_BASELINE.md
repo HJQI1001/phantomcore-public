@@ -11,7 +11,7 @@
 
 | 计划书假设 | 实机核实 | 结论 |
 | :--- | :--- | :--- |
-| DEV-B 为 16KB 页 | `getconf PAGE_SIZE = 4096`，内核 `...-4k`，`ro.boot.hardware.cpu.pagesize=4096` | **DEV-B 当前运行时是 4KB 页**，不是 16KB；但 `ro.product.cpu.pagesize.max=16384`、`ro.product.build.no_bionic_page_size_macro=true`，属于 16KB 能力内核（16KB-capable）。W1 的 16KB GSI / `AT_PAGESZ == 16384` 校验需先确认真机 16KB 启动路径是否可行，再定验收口径 |
+| DEV-B 为 16KB 页 | `getconf PAGE_SIZE = 4096`，内核 `...-4k`，`ro.boot.hardware.cpu.pagesize=4096` | **DEV-B 当前运行时是 4KB 页**，不是 16KB；但 `ro.product.cpu.pagesize.max=16384`、`ro.product.build.no_bionic_page_size_macro=true`，属于 16KB 能力内核（16KB-capable）。维护者 A 已裁定（issue #2，2026-12-27）：W1 的 16KB 验收按**方案 A**——构建期 `check_align.sh` 全部自编 ELF `LOAD Align == 0x4000` + `redline_scan.sh` 无裸 `4096` 硬编码 + 动态页大小代码审查作为门槛；`AC-203` / `AC-204` 如实标 `BLOCKED`，不计入完成，也不用 4KB 运行结果替代；以后能开 16KB 启动模式或有其他 16KB 真机时再按方案 B 补运行时验收 |
 | DEV-B SDK 预期 34+ | SDK 37（Android 17，MagicOS 11.0.0.110） | 符合预期 |
 | DEV-B GPU 预期 Adreno 830 | `Adreno (TM) 830`，GLES 3.2，Vulkan 1.3.0（186 扩展，含 `VK_KHR_dynamic_rendering`） | 符合预期 |
 | DEV-B 高刷预期 120Hz | `120 / 90 / 60 / 30 Hz` 四档 | 符合预期；`185Hz` 超限钳制（`AC-303`）需真机实测 |
@@ -150,7 +150,7 @@ VK_KHR_swapchain_maintenance1, VK_KHR_variable_pointers, VK_QCOM_render_pass_sha
 | 核对项 | 要求 | DEV-C 实测 | DEV-B 实测 | 判定 |
 | :--- | :--- | :--- | :--- | :--- |
 | `sdk >= 34` | 是 | `37` | `37` | **PASS / PASS** |
-| `PAGE_SIZE` | `4096`（DEV-C）/ `16384`（DEV-B 预期） | `4096` | `4096`（max `16384`） | DEV-C **PASS**；DEV-B **偏差**（见 §0，需 W1 确认 16KB 启动路径） |
+| `PAGE_SIZE` | `4096`（DEV-C）/ `16384`（DEV-B 预期） | `4096` | `4096`（max `16384`） | DEV-C **PASS**；DEV-B **偏差**（见 §0；A 裁定方案 A：16KB 运行时 `AC-203` / `AC-204` 标 `BLOCKED`，W1 以构建期对齐 + redline + 动态页大小审查为门槛） |
 | GPU Renderer | 记录 | `Adreno (TM) 512` | `Adreno (TM) 830` | 已记录 |
 | Vulkan 版本与扩展 | 记录 | `1.1.0`，62 扩展，**无** `VK_KHR_dynamic_rendering` / `synchronization2`，有 AHB / sync_fd | `1.3.0`，186 扩展，**有** `VK_KHR_dynamic_rendering` / `synchronization2` / AHB / sync_fd | 已记录；DEV-C 与 `adreno5xx_legacy_vk_fallback` 规则相符，DEV-B 满足 Vulkan 零拷贝前提 |
 | 刷新率档位 | 记录 | `60 / 30 / 20 Hz`（最高 60Hz） | `120 / 90 / 60 / 30 Hz` | 已记录；DEV-C 符合 `AC-303` 60Hz 上限预期，DEV-B 需测 120Hz 与 `185Hz` 钳制 |
