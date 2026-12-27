@@ -1,0 +1,32 @@
+# NOTICE
+
+PhantomCore original source code, scripts, and documentation are licensed under
+the **MIT + NO CLAUDE License (MITNC-1.0)** (`LicenseRef-MITNC-1.0`), reproduced
+in full in the repository root `LICENSE` file. MITNC-1.0 is a source-available
+license and is not an OSI-approved Open Source license.
+
+## Third-Party Components
+
+The following third-party components included in, patched by, or bundled as
+compiled binaries in this repository remain governed strictly by their
+respective original upstream licenses and are **not** re-licensed under
+MITNC-1.0:
+
+| Component | Repository Path / Artifact | Pinned Commit | Upstream License |
+| :--- | :--- | :--- | :--- |
+| `google/gfxstream` | `app/src/main/jniLibs/arm64-v8a/libgfxstream_backend.so`, `third_party/patches/gfxstream.patch` | `f2a035a1d2cbc05f77c235b4ea6654f0c2610ae5` | Apache License 2.0 |
+| `crosvm/rutabaga_gfx` (`kumquat`) | `app/src/main/jniLibs/arm64-v8a/libphantom_kumquat.so`, `third_party/patches/rutabaga_gfx.patch` | `481477db08f02c1067011393c43551ee469a5eee` | BSD-3-Clause |
+| `Mesa` (26.3.3) & statically linked `libdrm` | `app/src/main/assets/libvulkan_gfxstream.so`, `third_party/patches/mesa.patch` | `fdf425f62482414d8de33b623f2519819b5cb6a0` | MIT |
+| `google/gvisor` (`systrap` platform, optional via `pc.gvisor`) | `app/src/main/jniLibs/arm64-v8a/libphantom_gvisor.so`, `third_party/patches/gvisor.patch` | `07529b78c8cbbf55439a6362d2fa3863cce2a241` | Apache License 2.0 |
+| Gradle Wrapper | `gradlew`, `gradlew.bat`, `gradle/wrapper/` | bundled | Apache License 2.0 |
+| Device Quirks Rules | `profiles/device-quirks.json` | in-repo | MIT |
+| Linux UAPI headers | referenced via Android NDK sysroot | toolchain | GPL-2.0 WITH Linux-syscall-note |
+
+See `third_party/README.md` for build parameters and patch summaries.
+
+## External GPLv2 Tooling Isolation
+
+Host-side image preparation utilities licensed under GPLv2 (such as `e2fsprogs`
+/ `debugfs`, invoked from `tools/prepare_image.sh`) are used exclusively as
+separate external CLI subprocesses across process boundaries. They are never
+linked into the PhantomCore engine, host Android application, or APK artifacts.

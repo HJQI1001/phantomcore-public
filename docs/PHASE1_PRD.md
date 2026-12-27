@@ -5,10 +5,10 @@
 | 项目 | PhantomCore —— 免 Root 内核穿透安卓虚拟机 |
 | 阶段 | Phase 1：种子验证（Seed MVP） |
 | 基准机 | iQOO Z6 / Android 14 / Snapdragon 778G / Adreno 642L / 4KB 页 |
-| 编写 | 项目经理（PM）（立项 / 需求） |
-| 交接对象 | 「架构设计（Architect）」（技术方案设计）、「独立测试（QA）」（独立验收基准） |
+| 编写 | 项目经理 shtouq（立项 / 需求） |
+| 交接对象 | 「架构 shtouq」（技术方案设计）、「测试 shtouq」（独立验收基准） |
 | 依据 | `skills/android-userspace-vm-architect/SKILL.md`（第 1–9 节红线与分阶段顺序）、`references/01`–`05` |
-| 状态 | v1.1 已拍板（2026-12-24，含架构方案 `docs/PHASE1_ARCH.md` 与测试可测性补齐），进入 Phase 1 开发与测试准备 |
+| 状态 | Phase 1（Seed MVP）已由 Owner 拍板签收（2026-12-26）；脚本证据的缺口与口径差异见 `docs/PHASE1_HANDOVER.md` §2。`main` 已合入 PR #2（`91e844ac2a58cb6473cd33a9e962f6cc4174e287`），`dev` 基线 `1e76e52227d26b2fc2c5ab065bad1a9ba15a2d23` |
 
 ---
 
@@ -26,9 +26,9 @@ Phase 1 只回答一个问题：**免 Root 条件下，Guest 能否在宿主内�
 
 | 角色 | 使用场景 |
 | :--- | :--- |
-| 项目维护者（Maintainer） | 在 iQOO Z6 上安装宿主 App，完成一次性前置设置，启动 Guest，观察是否点亮命令行 / 最小 Launcher，并按验收表核对证据。 |
-| 开发 / 架构 Agent（架构设计（Architect） 等） | 以本清单为输入做技术方案与实现，遵守 SKILL.md 红线。 |
-| 测试 Agent（独立测试（QA）） | 以第 5 节 AC-01 ~ AC-08 为独立验收基准，逐项实测并给出证据。 |
+| 项目所有者（shtouq） | 在 iQOO Z6 上安装宿主 App，完成一次性前置设置，启动 Guest，观察是否点亮命令行 / 最小 Launcher，并按验收表核对证据。 |
+| 开发 / 架构 Agent（架构 shtouq 等） | 以本清单为输入做技术方案与实现，遵守 SKILL.md 红线。 |
+| 测试 Agent（测试 shtouq） | 以第 5 节 AC-01 ~ AC-08 为独立验收基准，逐项实测并给出证据。 |
 
 典型场景：用户打开宿主 App → 点击「启动」→ Guest 受控 AOSP 启动 → 宿主界面出现 Guest 命令行或最小 Launcher，可输入命令并看到输出。
 
@@ -109,7 +109,7 @@ Phase 1 只回答一个问题：**免 Root 条件下，Guest 能否在宿主内�
 
 ---
 
-## 5. 可量化验收标准（独立测试（QA） 独立验收基准）
+## 5. 可量化验收标准（测试 shtouq 独立验收基准）
 
 通用规则：每项必须附真机实测证据（`adb` 输出、logcat、截图 / 录屏、单测结果），并注明设备、系统版本与测试时间（UTC+8）。日志显示成功但现象不符，按不通过处理。**免 Root 验收前置**：Phase 1 验收构建 APK 必须开启 `debuggable=true`，所有 `/proc/<pid>` 核验统一经 `adb shell run-as <host_pkg>` 执行（验收前先确认 iQOO Z6 OriginOS 未禁用 `run-as`）。下列全部阈值已按 `docs/PHASE1_ARCH.md` 与 Owner 拍板（2026-12-24）锁死。
 
@@ -134,8 +134,8 @@ Phase 1 只回答一个问题：**免 Root 条件下，Guest 能否在宿主内�
 
 | 编号 | 依赖 | 说明 | 责任 / 需要谁 |
 | :--- | :--- | :--- | :--- |
-| D-01 | 真机 ADB 连接 | iQOO Z6（Android 14）需通过 USB 或无线调试接入可执行 `adb` 的机器，否则无法做真实验收。当前协作环境未接通该真机。 | 项目维护者 |
-| D-02 | Phantom Process Killer 解除 | Android 12–17 默认限制非托管子进程总数不超过 32（`MAX_PHANTOM_PROCESSES = 32`），Guest 会派生大量进程。经无线调试或 Shizuku 执行一次：<br>`adb shell "/system/bin/device_config set_sync_disabled_for_tests persistent"`<br>`adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"`<br>`adb shell "settings put global settings_enable_monitor_phantom_procs false"`<br>退路：托管的宿主 `<service>` 进程池。 | 项目维护者（在真机上操作） |
+| D-01 | 真机 ADB 连接 | iQOO Z6（Android 14）需通过 USB 或无线调试接入可执行 `adb` 的机器，否则无法做真实验收。当前协作环境未接通该真机。 | 项目所有者 |
+| D-02 | Phantom Process Killer 解除 | Android 12–17 默认限制非托管子进程总数不超过 32（`MAX_PHANTOM_PROCESSES = 32`），Guest 会派生大量进程。经无线调试或 Shizuku 执行一次：<br>`adb shell "/system/bin/device_config set_sync_disabled_for_tests persistent"`<br>`adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"`<br>`adb shell "settings put global settings_enable_monitor_phantom_procs false"`<br>退路：托管的宿主 `<service>` 进程池。 | 项目所有者（在真机上操作） |
 | D-03 | 受控 AOSP 镜像来源 | 已拍板采用 Google 官方公开 Android 14 ARM64 GSI `UP1A.231005.007` + 本地轻量解包裁剪脚本（架构侧已实测校验 SHA-256 `68dd726a…6c29`，产出 400MB rootfs / 120MB 压缩包，静态依赖缺失 0）；可逆退路为 Android SDK 系统镜像或 GitHub Actions 免费 Runner 运行同脚本。 | 架构已定案，开发集成脚本 |
 | D-04 | Android NDK 工具链 | 编译 ARM64 C17 产物并加 `-Wl,-z,max-page-size=16384`。 | 开发侧 |
 
@@ -148,7 +148,7 @@ Phase 1 只回答一个问题：**免 Root 条件下，Guest 能否在宿主内�
 | R-03 | Phantom Process Killer 未解除 | Guest 子进程超过 32 被 SIGKILL，启动中断 | 执行 D-02 命令；或改用托管宿主 `<service>` 进程池 |
 | R-04 | Android 14 `libbinder` 新协议缺失或虚拟 selinuxfs 阻断 `servicemanager` | `servicemanager` 或独立协议测试 `abort()` | 按 `references/04_binder_ipc_protocol.md` 补齐协议；虚拟 selinuxfs 同一问题连修 3 次不过即切换自研最小 ServiceManager（止损） |
 | R-05 | GPLv2 工具许可证传染 | 影响核心引擎宽松协议 | GPLv2 工具（如 e2fsprogs）编译为独立 CLI，经进程边界调用 |
-| R-06 | 范围蔓延到 Phase 2–5 | 延误 Seed MVP 验证 | 以第 4 节 N-01 ~ N-09 为准，新增需求先回到项目经理（PM） 立项 |
+| R-06 | 范围蔓延到 Phase 2–5 | 延误 Seed MVP 验证 | 以第 4 节 N-01 ~ N-09 为准，新增需求先回到项目经理 shtouq 立项 |
 
 ---
 
@@ -156,9 +156,9 @@ Phase 1 只回答一个问题：**免 Root 条件下，Guest 能否在宿主内�
 
 | 环节 | 角色 | 输入 | 输出 / 约定 |
 | :--- | :--- | :--- | :--- |
-| 上游 | 项目经理（PM） | 项目维护者需求、Skill 原文 | 本需求清单；维护任务清单与进度；范围变更统一回到此处 |
-| 下游设计 | 架构设计（Architect） | 本清单 + `SKILL.md` + 按需 `references/01`–`05` | Phase 1 技术方案：模块划分、拦截系统调用清单、`binderd` 最小命令集、上屏路径、镜像来源、确认第 5 节「待架构确认」阈值 |
-| 下游验收 | 独立测试（QA） | 本清单第 5 节 AC-01 ~ AC-08 + 架构方案 | 逐项真机实测并附证据；不合格项打回上一环并写明失败项与证据；同一项打回两次仍不过，停下来交项目维护者拍板 |
-| 文档交接 | 文档维护（Docs） | 跨阶段 / 停工时的进度与产物 | 更新交接文档 |
+| 上游 | 项目经理 shtouq | 项目所有者需求、Skill 原文 | 本需求清单；维护任务清单与进度；范围变更统一回到此处 |
+| 下游设计 | 架构 shtouq | 本清单 + `SKILL.md` + 按需 `references/01`–`05` | Phase 1 技术方案：模块划分、拦截系统调用清单、`binderd` 最小命令集、上屏路径、镜像来源、确认第 5 节「待架构确认」阈值 |
+| 下游验收 | 测试 shtouq | 本清单第 5 节 AC-01 ~ AC-08 + 架构方案 | 逐项真机实测并附证据；不合格项打回上一环并写明失败项与证据；同一项打回两次仍不过，停下来交项目所有者拍板 |
+| 文档交接 | 文档 shtouq | 跨阶段 / 停工时的进度与产物 | 更新交接文档 |
 
-最终拍板权在项目维护者。
+最终拍板权在项目所有者。

@@ -3,7 +3,7 @@
 | 项 | 内容 |
 | :--- | :--- |
 | **付费门槛** | **无。全链路免费、免绑卡**（GitHub 私有仓库 Actions 超过 2000 分钟/月才计费，本方案不依赖 CI） |
-| 编写 | 架构设计（Architect），2026-12-24（UTC+8） |
+| 编写 | 架构 shtouq，2026-12-24（UTC+8） |
 | 基准机 | DEV-A：iQOO Z6 / Android 14 / 骁龙 778G / Adreno 642L / 4KB 页（只对这一台验收） |
 | 基线 | 本地 `abf1898`；项目经理同步其 14 个文件与 GitHub `wts112/PhantomCore` main `30b89d84` SHA-256 一致（本机无 remote，未独立复核） |
 | 上游 | `docs/PHASE1_PRD.md` |

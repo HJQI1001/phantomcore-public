@@ -1,0 +1,232 @@
+package io.github.shtouq.phantomcore
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.method.ScrollingMovementMethod
+import android.view.Gravity
+import android.view.WindowManager
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.inputmethod.EditorInfo
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * MainActivity —— 启动/停止 Guest、PPK 状态横幅、Guest 终端（输入命令、显示输出）、Guest 画面。
+ * 通过 Intent extra "autostart"=true 可在启动 Activity 时自动启动 Guest（AC-07 使用）。
+ */
+class MainActivity : Activity() {
+    private lateinit var banner: TextView
+    private lateinit var output: TextView
+    private lateinit var input: EditText
+    private lateinit var surfaceView: GuestSurfaceView
+    private val ui = Handler(Looper.getMainLooper())
+    // rootfs 校验在后台线程执行，主线程只显示最近一次结果
+    private val rootfsWorker = Executors.newSingleThreadExecutor()
+    private val rootfsBusy = AtomicBoolean(false)
+    private var rootfsText = "rootfs: checking..."
+    private var gateText = ""
+    private var lastPpk: PpkDetector.Result? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        banner = TextView(this).apply {
+            setPadding(16, 16, 16, 16)
+            setTextColor(Color.WHITE)
+        }
+        root.addView(banner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        buttons.addView(Button(this).apply {
+            text = "Start"
+            setOnClickListener { startGuest() }
+        })
+        buttons.addView(Button(this).apply {
+            text = "Stop"
+            setOnClickListener {
+                startService(Intent(this@MainActivity, GuestService::class.java).setAction(GuestService.ACTION_STOP))
+                append("stop requested")
+            }
+        })
+        buttons.addView(Button(this).apply {
+            text = "Status"
+            setOnClickListener { runCmd(null, CtlClient.CMD_STATUS) }
+        })
+        root.addView(buttons, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        surfaceView = GuestSurfaceView(this)
+        root.addView(surfaceView, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        output = TextView(this).apply {
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 11f
+            movementMethod = ScrollingMovementMethod()
+            setPadding(8, 8, 8, 8)
+        }
+        root.addView(output, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        input = EditText(this).apply {
+            hint = "guest command"
+            setSingleLine()
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setOnEditorActionListener { _, id, _ ->
+                if (id == EditorInfo.IME_ACTION_SEND) {
+                    val cmd = text.toString()
+                    if (cmd.isNotBlank()) runCmd(cmd, CtlClient.CMD_SH_STDIN)
+                    text.clear()
+                    true
+                } else false
+            }
+        }
+        root.addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { gravity = Gravity.BOTTOM })
+        setContentView(root)
+
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyPaceExtra(intent)
+        PpkDetector.addListener(ppkListener)
+        refreshBanner() // 开机后重判
+        if (intent?.getBooleanExtra("autostart", false) == true) startGuest(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        applyPaceExtra(intent)
+        if (intent?.getBooleanExtra("autostart", false) == true) startGuest(intent)
+    }
+
+    /** 仅 debuggable 包接受 pc.pace.hz 目标档位参数（如 30/60/90/120/144/185） */
+    private fun applyPaceExtra(srcIntent: Intent?) {
+        val isDebuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!isDebuggable || srcIntent == null) return
+        val hz = srcIntent.getIntExtra("pc.pace.hz", 0).takeIf { it > 0 }
+            ?: srcIntent.getStringExtra("pc.pace.hz")?.toIntOrNull()
+            ?: 0
+        if (hz > 0) surfaceView.setTargetPaceHz(hz)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshBanner()
+    }
+
+    private val ppkListener: (PpkDetector.Result) -> Unit = { r ->
+        // 后台 90 秒探测结束后刷新横幅，不在主线程等待探测
+        ui.post { applyBanner(r) }
+    }
+
+    override fun onDestroy() {
+        PpkDetector.removeListener(ppkListener)
+        rootfsWorker.shutdown()
+        super.onDestroy()
+    }
+
+    private fun startGuest(srcIntent: Intent? = null) {
+        // 先清理旧会话文件，避免 Surface 线程在冷启竞态下读到上一轮 backend/session_id
+        try { java.io.File(filesDir, "run/gpu_session.txt").delete() } catch (_: Throwable) {}
+        // 启动前重判由 GuestService 在后台线程完成，避免主线程阻塞 90 秒
+        val si = Intent(this, GuestService::class.java).setAction(GuestService.ACTION_START)
+        val isDebuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (isDebuggable && srcIntent != null) {
+            srcIntent.getStringExtra(GuestService.EXTRA_GPU_FORCE)?.let {
+                si.putExtra(GuestService.EXTRA_GPU_FORCE, it)
+            }
+            srcIntent.getStringExtra(GuestService.EXTRA_GPU_CRASH_PROBE)?.let {
+                si.putExtra(GuestService.EXTRA_GPU_CRASH_PROBE, it)
+            }
+            srcIntent.getStringExtra(GuestService.EXTRA_BACKEND)?.let {
+                si.putExtra(GuestService.EXTRA_BACKEND, it)
+            }
+        }
+        startForegroundService(si)
+        append("start requested")
+        ui.postDelayed({ refreshBanner() }, 1500)
+        ui.postDelayed({ refreshBanner() }, 3500)
+    }
+
+    private fun refreshBanner() {
+        val r = PpkDetector.detect(this) // 主线程只做快速判定；需要探测时先显示 NOT_LIFTED
+        applyBanner(r)
+    }
+
+    private fun applyBanner(r: PpkDetector.Result) {
+        if (isDestroyed) return
+        lastPpk = r
+        renderBanner()
+        refreshRootfs()
+    }
+
+    private fun refreshRootfs() {
+        if (!rootfsBusy.compareAndSet(false, true)) return
+        val app = applicationContext
+        rootfsWorker.execute {
+            val text = try {
+                RootfsInstaller.verifyRootfs(app)
+            } catch (t: Throwable) {
+                "rootfs check failed: $t"
+            }
+            val gate = readGateError()
+            ui.post {
+                rootfsText = text
+                gateText = gate
+                rootfsBusy.set(false)
+                if (!isDestroyed) renderBanner()
+            }
+        }
+    }
+
+    /** 优先从 ctl.sock STATUS 读取门禁错误，退回只读 files/diag/rootfs_gate.json */
+    private fun readGateError(): String {
+        try {
+            val (st, body) = CtlClient.call(filesDir.absolutePath, CtlClient.CMD_STATUS)
+            if (st == 0) {
+                val m = Regex("\"gate\"\\s*:\\s*\"([^\"]*)\"").find(body)
+                if (m != null) return m.groupValues[1]
+            }
+        } catch (_: Throwable) {}
+        return try {
+            val jf = java.io.File(filesDir, "diag/rootfs_gate.json")
+            if (!jf.exists()) "" else Regex("\"gate_error\"\\s*:\\s*\"([^\"]*)\"").find(jf.readText())?.groupValues?.get(1) ?: ""
+        } catch (_: Throwable) { "" }
+    }
+
+    private fun renderBanner() {
+        val r = lastPpk ?: return
+        if (gateText.isNotEmpty()) {
+            banner.setBackgroundColor(Color.rgb(0xc6, 0x28, 0x28))
+            banner.text = "GATE: $gateText\n$rootfsText"
+            return
+        }
+        if (r.state == PpkDetector.LIFTED) {
+            banner.setBackgroundColor(Color.rgb(0x2e, 0x7d, 0x32))
+            banner.text = "PPK: LIFTED (${r.source})\n$rootfsText"
+        } else {
+            banner.setBackgroundColor(Color.rgb(0xc6, 0x28, 0x28))
+            banner.text = "PPK: NOT_LIFTED — run D-02:\n" + PpkDetector.D02_COMMANDS.joinToString("\n") + "\n$rootfsText"
+        }
+    }
+
+    private fun runCmd(cmd: String?, code: Int) {
+        if (cmd != null) append("$ $cmd")
+        Thread {
+            val (st, body) = CtlClient.call(filesDir.absolutePath, code, cmd ?: "")
+            ui.post { append(body.trimEnd() + "\n[rc=$st]") }
+        }.start()
+    }
+
+    private fun append(s: String) {
+        output.append(s + "\n")
+        val layout = output.layout ?: return
+        val scroll = layout.getLineTop(output.lineCount) - output.height
+        output.scrollTo(0, if (scroll > 0) scroll else 0)
+    }
+}

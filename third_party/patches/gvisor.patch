@@ -1,0 +1,93 @@
+diff --git a/pkg/sentry/platform/mmap_min_addr.go b/pkg/sentry/platform/mmap_min_addr.go
+index 34548c9..9c6d0f1 100644
+--- a/pkg/sentry/platform/mmap_min_addr.go
++++ b/pkg/sentry/platform/mmap_min_addr.go
+@@ -49,7 +49,9 @@ func init() {
+ 	// Open the source file.
+ 	b, err := os.ReadFile(systemMMapMinAddrSource)
+ 	if err != nil {
+-		panic(fmt.Sprintf("couldn't open %s: %v", systemMMapMinAddrSource, err))
++		// Android SELinux blocks /proc/sys/vm/mmap_min_addr for untrusted_app; fallback to 64 KiB.
++		systemMMapMinAddr = 65536
++		return
+ 	}
+ 
+ 	// Parse the result.
+diff --git a/pkg/sentry/platform/systrap/stub_unsafe.go b/pkg/sentry/platform/systrap/stub_unsafe.go
+index 271a982..2954028 100644
+--- a/pkg/sentry/platform/systrap/stub_unsafe.go
++++ b/pkg/sentry/platform/systrap/stub_unsafe.go
+@@ -29,6 +29,7 @@ import (
+ 	"gvisor.dev/gvisor/pkg/log"
+ 	"gvisor.dev/gvisor/pkg/rand"
+ 	"gvisor.dev/gvisor/pkg/safecopy"
++	"gvisor.dev/gvisor/pkg/seccomp"
+ 	"gvisor.dev/gvisor/pkg/seccomp/precompiledseccomp"
+ 	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/stubfilter"
+ 	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/sysmsg"
+@@ -79,13 +80,20 @@ func stubLayout() stubfilter.StubLayout {
+ // renderStubFilter renders the precompiled stubfilter program with the given
+ // name.
+ func renderStubFilter(name string, vars precompiledseccomp.Values) []bpf.Instruction {
+-	program, ok := GetPrecompiled(name)
+-	if !ok {
+-		panic(fmt.Sprintf("precompiled seccomp program %q not found", name))
++	var prog *seccomp.Program
++	switch name {
++	case stubfilter.StubProcessName:
++		prog = stubfilter.StubProcess(vars)
++	case stubfilter.SysmsgThreadName:
++		prog = stubfilter.SysmsgThread(vars)
++	case stubfilter.SyscallThreadName:
++		prog = stubfilter.SyscallThread(vars)
++	default:
++		panic(fmt.Sprintf("seccomp program %q not found", name))
+ 	}
+-	instrs, err := program.RenderInstructions(vars)
++	instrs, _, err := prog.Build()
+ 	if err != nil {
+-		panic(fmt.Sprintf("cannot render precompiled seccomp program %q: %v", name, err))
++		panic(fmt.Sprintf("cannot build seccomp program %q: %v", name, err))
+ 	}
+ 	return instrs
+ }
+@@ -375,13 +383,8 @@ func stubInit() {
+ 		unix.PROT_READ); errno != 0 {
+ 		panic("mprotect failed: " + errno.Error())
+ 	}
+-	if errno := hostsyscall.RawSyscallErrno(
+-		unix.SYS_MSEAL,
+-		stubStart,
+-		stubROMapEnd-stubStart,
+-		0); errno != 0 && errno != unix.ENOSYS {
+-		panic("mseal failed: " + errno.Error())
+-	}
++	// Skip optional SYS_MSEAL: Android 14 untrusted_app seccomp traps syscall 462 (SIGSYS).
++	// mprotect(PROT_READ|PROT_EXEC) and mprotect(PROT_READ) above remain active.
+ 
+ 	// Set the end.
+ 	stubEnd = stubStart + mapLen + uintptr(gap)
+diff --git a/pkg/sentry/platform/systrap/subprocess.go b/pkg/sentry/platform/systrap/subprocess.go
+index 363efe5..bc8fb1f 100644
+--- a/pkg/sentry/platform/systrap/subprocess.go
++++ b/pkg/sentry/platform/systrap/subprocess.go
+@@ -202,17 +202,8 @@ var errStubSeccompRejected = errors.New("seccomp says no")
+ var seccompNotifyIsSupported = false
+ 
+ func initSeccompNotify() {
+-	errno := hostsyscall.RawSyscallErrno(seccomp.SYS_SECCOMP, linux.SECCOMP_SET_MODE_FILTER, linux.SECCOMP_FILTER_FLAG_NEW_LISTENER, 0)
+-	switch errno {
+-	case unix.EFAULT:
+-		// seccomp unotify is supported.
+-		seccompNotifyIsSupported = true
+-	case unix.EINVAL:
+-		log.Warningf("PERF: Seccomp user-space notification mechanism isn't " +
+-			"supported by the kernel (available since Linux 5.0).")
+-	default:
+-		panic(fmt.Sprintf("seccomp returns unexpected code: %d", errno))
+-	}
++	seccompNotifyIsSupported = false
++	log.Infof("seccomp unotify disabled for PhantomCore")
+ }
+ 
+ func (s *subprocess) initSyscallThread(ptraceThread *thread, seccompNotify bool) error {

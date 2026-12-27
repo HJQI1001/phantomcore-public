@@ -1,0 +1,261 @@
+diff --git a/include/vulkan/vk_android_native_buffer.h b/include/vulkan/vk_android_native_buffer.h
+index 21f82ef..0ced13b 100644
+--- a/include/vulkan/vk_android_native_buffer.h
++++ b/include/vulkan/vk_android_native_buffer.h
+@@ -17,7 +17,7 @@
+  * system rather the build target.
+  */
+ 
+-#if defined(__ANDROID__) || defined(ANDROID)
++#if defined(ANDROID)
+ 
+ #include <cutils/native_handle.h>
+ #if ANDROID_API_LEVEL < 28
+diff --git a/src/gfxstream/guest/platform/VirtGpu.cpp b/src/gfxstream/guest/platform/VirtGpu.cpp
+index 754215f..b7c5aa4 100644
+--- a/src/gfxstream/guest/platform/VirtGpu.cpp
++++ b/src/gfxstream/guest/platform/VirtGpu.cpp
+@@ -17,8 +17,16 @@ static VirtGpuDevice* sDevice = nullptr;
+ 
+ }  // namespace
+ 
++static bool pc_use_kumquat() {
++    const char* sock = std::getenv("KUMQUAT_GPU_SOCKET_PATH");
++    if (sock && sock[0]) return true;
++    const char* flag = std::getenv("VIRTGPU_KUMQUAT");
++    if (flag && flag[0] && flag[0] != '0') return true;
++    return os_get_option("VIRTGPU_KUMQUAT") != nullptr;
++}
++
+ VirtGpuDevice* createPlatformVirtGpuDevice(enum VirtGpuCapset capset, int32_t descriptor) {
+-    if (os_get_option("VIRTGPU_KUMQUAT")) {
++    if (pc_use_kumquat()) {
+         return kumquatCreateVirtGpuDevice(capset, descriptor);
+     } else {
+         return osCreateVirtGpuDevice(capset, descriptor);
+@@ -51,7 +59,7 @@ void VirtGpuDevice::resetInstance() {
+ namespace gfxstream {
+ 
+ SyncHelper* createPlatformSyncHelper() {
+-    if (os_get_option("VIRTGPU_KUMQUAT")) {
++    if (pc_use_kumquat()) {
+         return kumquatCreateSyncHelper();
+     } else {
+         return osCreateSyncHelper();
+diff --git a/src/gfxstream/guest/platform/drm/DrmSync.cpp b/src/gfxstream/guest/platform/drm/DrmSync.cpp
+index 57aefe9..9238228 100644
+--- a/src/gfxstream/guest/platform/drm/DrmSync.cpp
++++ b/src/gfxstream/guest/platform/drm/DrmSync.cpp
+@@ -7,6 +7,36 @@
+ 
+ #include <unistd.h>
+ 
++#if defined(__ANDROID__)
++#include <errno.h>
++#include <poll.h>
++#include <stdint.h>
++#include <time.h>
++static inline int pc_sync_wait(int fd, int timeout_ms) {
++    struct pollfd fds = { .fd = fd, .events = POLLIN, .revents = 0 };
++    if (timeout_ms < 0) {
++        for (;;) {
++            int ret = poll(&fds, 1, -1);
++            if (ret < 0 && errno == EINTR) continue;
++            return ret > 0 ? 0 : (ret == 0 ? -1 : ret);
++        }
++    }
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    int64_t deadline_ns = (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec +
++                          (int64_t)timeout_ms * 1000000LL;
++    for (;;) {
++        clock_gettime(CLOCK_MONOTONIC, &now);
++        int64_t rem_ns = deadline_ns - ((int64_t)now.tv_sec * 1000000000LL + now.tv_nsec);
++        if (rem_ns <= 0) return -1;
++        int wait_ms = (int)((rem_ns + 999999LL) / 1000000LL);
++        int ret = poll(&fds, 1, wait_ms);
++        if (ret < 0 && errno == EINTR) continue;
++        return ret > 0 ? 0 : (ret == 0 ? -1 : ret);
++    }
++}
++#define sync_wait pc_sync_wait
++#endif
+ #include "util/libsync.h"
+ #include "util/log.h"
+ #include "util/macros.h"
+diff --git a/src/gfxstream/guest/platform/kumquat/VirtGpuKumquatDevice.cpp b/src/gfxstream/guest/platform/kumquat/VirtGpuKumquatDevice.cpp
+index b89933f..9a3949f 100644
+--- a/src/gfxstream/guest/platform/kumquat/VirtGpuKumquatDevice.cpp
++++ b/src/gfxstream/guest/platform/kumquat/VirtGpuKumquatDevice.cpp
+@@ -48,7 +48,10 @@ VirtGpuKumquatDevice::VirtGpuKumquatDevice(enum VirtGpuCapset capset, int32_t de
+     processName = getprogname();
+ #endif
+ 
+-    if (descriptor >= 0) {
++    const char* env_sock = getenv("KUMQUAT_GPU_SOCKET_PATH");
++    if (env_sock && env_sock[0]) {
++        gpu_socket_path = env_sock;
++    } else if (descriptor >= 0) {
+         gpu_socket_path.append(std::to_string(descriptor));
+         mDescriptor = descriptor;
+     } else {
+diff --git a/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp b/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
+index 7abcf97..f9b19c7 100644
+--- a/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
++++ b/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
+@@ -649,6 +649,11 @@ vk_icdGetInstanceProcAddr(VkInstance instance, const char* pName) {
+     return gfxstream_vk_GetInstanceProcAddr(instance, pName);
+ }
+ 
++extern "C" PUBLIC uint64_t gfxstream_vk_get_host_image_handle(VkImage image);
++extern "C" PUBLIC uint64_t gfxstream_vk_get_host_image_handle(VkImage image) {
++    return gfxstream_vk_image_to_host_u64(image);
++}
++
+ PFN_vkVoidFunction gfxstream_vk_GetInstanceProcAddr(VkInstance _instance, const char* pName) {
+     VK_FROM_HANDLE(gfxstream_vk_instance, instance, _instance);
+     return vk_instance_get_proc_addr(&instance->base, &gfxstream_vk_instance_entrypoints, pName);
+diff --git a/src/gfxstream/guest/vulkan/meson.build b/src/gfxstream/guest/vulkan/meson.build
+index e38c96d..4daa54f 100644
+--- a/src/gfxstream/guest/vulkan/meson.build
++++ b/src/gfxstream/guest/vulkan/meson.build
+@@ -42,6 +42,8 @@ endif
+ gfxstream_vk_link_args = []
+ if host_machine.system() == 'darwin'
+   gfxstream_vk_link_args += '-Wl,-undefined,dynamic_lookup'
++elif host_machine.system() == 'android'
++  gfxstream_vk_link_args += '-lsync'
+ endif
+ 
+ lib_vulkan_gfxstream = shared_library(
+diff --git a/src/gfxstream/guest/vulkan_enc/Resources.h b/src/gfxstream/guest/vulkan_enc/Resources.h
+index c19e315..bcc9e56 100644
+--- a/src/gfxstream/guest/vulkan_enc/Resources.h
++++ b/src/gfxstream/guest/vulkan_enc/Resources.h
+@@ -5,9 +5,9 @@
+ #pragma once
+ #include "util/detect_os.h"
+ 
+-#if DETECT_OS_ANDROID
++#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+ #include <hardware/hwvulkan.h>
+-#elif DETECT_OS_LINUX
++#else
+ #include <vulkan/vk_icd.h>
+ #endif
+ #include <inttypes.h>
+diff --git a/src/gfxstream/guest/vulkan_enc/VkEncoder.cpp.inl b/src/gfxstream/guest/vulkan_enc/VkEncoder.cpp.inl
+index 3499964..cea2ff4 100644
+--- a/src/gfxstream/guest/vulkan_enc/VkEncoder.cpp.inl
++++ b/src/gfxstream/guest/vulkan_enc/VkEncoder.cpp.inl
+@@ -7,7 +7,7 @@ static ResourceTracker* sResourceTracker = nullptr;
+ static uint32_t sFeatureBits = 0;
+ static constexpr uint32_t kWatchdogBufferMax = 1'000;
+ 
+-#if DETECT_OS_ANDROID
++#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+ #include <cutils/properties.h>
+ #endif
+ 
+@@ -16,7 +16,7 @@ class VkEncoder::Impl {
+     Impl(gfxstream::guest::IOStream* stream) : m_stream(stream), m_logEncodes(false) {
+         if (!sResourceTracker) sResourceTracker = ResourceTracker::get();
+         m_stream.incStreamRef();
+-#if DETECT_OS_ANDROID
++#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+         const char* emuVkLogEncodesPropName = "qemu.vk.log";
+         char encodeProp[PROPERTY_VALUE_MAX];
+         if (property_get(emuVkLogEncodesPropName, encodeProp, nullptr) > 0) {
+diff --git a/src/virtio/magma-gpu-rs/lib/util/sys/linux/tube.rs b/src/virtio/magma-gpu-rs/lib/util/sys/linux/tube.rs
+index c6fab0c..a36de7f 100644
+--- a/src/virtio/magma-gpu-rs/lib/util/sys/linux/tube.rs
++++ b/src/virtio/magma-gpu-rs/lib/util/sys/linux/tube.rs
+@@ -71,6 +71,14 @@ impl TryFrom<SocketType> for TubeType {
+     }
+ }
+ 
++fn pc_unix_addr<P: AsRef<Path> + Arg>(path: P) -> MagmaGpuResult<SocketAddrUnix> {
++    if let Some(name) = path.as_ref().to_str().and_then(|s| s.strip_prefix('@')) {
++        Ok(SocketAddrUnix::new_abstract_name(name.as_bytes())?)
++    } else {
++        Ok(SocketAddrUnix::new(path)?)
++    }
++}
++
+ impl Tube {
+     pub fn new<P: AsRef<Path> + Arg>(path: P, kind: TubeType) -> MagmaGpuResult<Tube> {
+         let socket = match kind {
+@@ -88,7 +96,7 @@ impl Tube {
+             )?,
+         };
+ 
+-        let unix_addr = SocketAddrUnix::new(path)?;
++        let unix_addr = pc_unix_addr(path)?;
+         connect(&socket, &unix_addr)?;
+ 
+         Ok(Tube {
+@@ -168,7 +176,7 @@ impl Listener {
+             None,
+         )?;
+ 
+-        let unix_addr = SocketAddrUnix::new(path)?;
++        let unix_addr = pc_unix_addr(path)?;
+         bind(&socket, &unix_addr)?;
+         listen(&socket, 128)?;
+ 
+diff --git a/src/vulkan/vulkan.sym b/src/vulkan/vulkan.sym
+index c85a22e..1ee0a93 100644
+--- a/src/vulkan/vulkan.sym
++++ b/src/vulkan/vulkan.sym
+@@ -3,6 +3,7 @@
+ 		vk_icdGetInstanceProcAddr;
+ 		vk_icdGetPhysicalDeviceProcAddr;
+ 		vk_icdNegotiateLoaderICDInterfaceVersion;
++		gfxstream_vk_get_host_image_handle;
+ 
+ 	local:
+ 		# When static linking LLVM, all its symbols are public API.
+diff --git a/src/vulkan/wsi/wsi_common_display.c b/src/vulkan/wsi/wsi_common_display.c
+index ea546b5..9cbf817 100644
+--- a/src/vulkan/wsi/wsi_common_display.c
++++ b/src/vulkan/wsi/wsi_common_display.c
+@@ -2127,7 +2127,9 @@ wsi_display_wait_thread(void *data)
+       .events = POLLIN
+    };
+ 
++#if !defined(__ANDROID__)
+    pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL);
++#endif
+    for (;;) {
+       int ret = poll(&pollfd, 1, -1);
+       if (ret > 0) {
+@@ -2157,7 +2159,9 @@ wsi_display_stop_wait_thread(struct wsi_display *wsi)
+ {
+    mtx_lock(&wsi->wait_mutex);
+    if (wsi->wait_thread) {
++#if !defined(__ANDROID__)
+       pthread_cancel(wsi->wait_thread);
++#endif
+       pthread_join(wsi->wait_thread, NULL);
+       wsi->wait_thread = 0;
+    }
+@@ -3634,7 +3638,9 @@ udev_event_listener_thread(void *data)
+ 
+    int udev_fd = udev_monitor_get_fd(mon);
+ 
++#if !defined(__ANDROID__)
+    pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL);
++#endif
+ 
+    for (;;) {
+       nfds_t nfds = 1;
+@@ -3799,7 +3805,9 @@ wsi_display_finish_wsi(struct wsi_device *wsi_device,
+       wsi_display_stop_wait_thread(wsi);
+ 
+       if (wsi->hotplug_thread) {
++#if !defined(__ANDROID__)
+          pthread_cancel(wsi->hotplug_thread);
++#endif
+          pthread_join(wsi->hotplug_thread, NULL);
+       }
+ 

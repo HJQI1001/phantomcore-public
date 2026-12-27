@@ -9,7 +9,9 @@
 2. **按需加载深度手册**：只读取当前子系统对应的 `skills/android-userspace-vm-architect/references/01_*.md` … `09_*.md`，索引见主控 Skill 第 10 节。不要一次性把 9 份手册全部塞进上下文。
 3. **确认当前范围**：读 [`docs/PHASE1_PRD.md`](docs/PHASE1_PRD.md)（Phase 1 Seed MVP 需求清单与验收标准）。
 
-## 当前阶段：只做 Phase 1（Seed MVP）
+## 当前阶段：Phase 1（Seed MVP）已签收
+
+- 状态：Phase 1（Seed MVP）已由 Owner 拍板签收（2026-12-26）；脚本证据的缺口与口径差异见 `docs/PHASE1_HANDOVER.md` §2。`main` 已合入 PR #2（`91e844ac2a58cb6473cd33a9e962f6cc4174e287`），`dev` 基线 `1e76e52227d26b2fc2c5ab065bad1a9ba15a2d23`。
 
 - 目标机：**iQOO Z6 / Android 14 / Snapdragon 778G / 4KB 页**，单机验证免 Root 内核穿透主链路。
 - 范围：M1 宿主引导与环境探针、M2 ARM64 ULX 加载器、M3 最小 Seccomp-BPF + SIGSYS 兜底、M4 纯 C17 用户态 `binderd` 最小闭环、M5 虚拟 PID 映射表、M6 基础宿主 GPU Surface 上屏、M7 点亮受控 AOSP 命令行 / 最小 Launcher。

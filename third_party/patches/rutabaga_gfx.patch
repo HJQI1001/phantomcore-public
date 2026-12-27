@@ -1,0 +1,393 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 08d2926..8145a5b 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -20,6 +20,7 @@ rust-version = "1.81.0"
+ 
+ [features]
+ gfxstream = []
++android_nativewindow = []
+ virgl_renderer = []
+ gbm = []
+ # Vulkano features are just a prototype and not integrated yet into the ChromeOS build system.
+diff --git a/kumquat/server/Cargo.toml b/kumquat/server/Cargo.toml
+index 54aaa9b..e712237 100644
+--- a/kumquat/server/Cargo.toml
++++ b/kumquat/server/Cargo.toml
+@@ -12,6 +12,11 @@ rust-version = "1.81.0"
+ name = "kumquat"
+ path = "src/main.rs"
+ 
++[lib]
++name = "phantom_kumquat"
++crate-type = ["cdylib"]
++path = "src/lib.rs"
++
+ [features]
+ gfxstream = ["rutabaga_gfx/gfxstream"]
+ magma = ["rutabaga_gfx/magma", "magma-gpu/magma"]
+diff --git a/kumquat/server/src/kumquat.rs b/kumquat/server/src/kumquat.rs
+index 3b4e706..4cd348e 100644
+--- a/kumquat/server/src/kumquat.rs
++++ b/kumquat/server/src/kumquat.rs
+@@ -9,6 +9,7 @@ use std::path::PathBuf;
+ use log::error;
+ use magma_gpu::util::AsBorrowedDescriptor;
+ use magma_gpu::util::Error as MagmaGpuError;
++use magma_gpu::util::EventWaiter;
+ use magma_gpu::util::Listener;
+ use magma_gpu::util::WaitContext;
+ use magma_gpu::util::WaitTimeout;
+@@ -20,6 +21,7 @@ use crate::kumquat_gpu::KumquatGpuResult;
+ enum KumquatConnection {
+     GpuListener,
+     GpuConnection(Box<KumquatGpuConnection>),
++    Shutdown(EventWaiter),
+ }
+ 
+ pub struct Kumquat {
+@@ -31,7 +33,20 @@ pub struct Kumquat {
+ }
+ 
+ impl Kumquat {
++    pub fn attach_shutdown(&mut self, waiter: EventWaiter) -> KumquatGpuResult<()> {
++        self.connection_id += 1;
++        let id = self.connection_id;
++        self.wait_ctx.add(id, waiter.as_borrowed_descriptor())?;
++        self.connections.insert(id, KumquatConnection::Shutdown(waiter));
++        Ok(())
++    }
++
+     pub fn run(&mut self) -> KumquatGpuResult<()> {
++        let _ = self.run_once()?;
++        Ok(())
++    }
++
++    pub fn run_once(&mut self) -> KumquatGpuResult<bool> {
+         let events = self.wait_ctx.wait(WaitTimeout::NoTimeout)?;
+         for event in events {
+             let mut hung_up = false;
+@@ -39,6 +54,9 @@ impl Kumquat {
+                 Entry::Occupied(mut o) => {
+                     let connection = o.get_mut();
+                     match connection {
++                        KumquatConnection::Shutdown(_) => {
++                            return Ok(true);
++                        }
+                         KumquatConnection::GpuListener => {
+                             if let Some(ref listener) = self.gpu_listener_opt {
+                                 let stream = listener.accept()?;
+@@ -81,7 +99,7 @@ impl Kumquat {
+             }
+         }
+ 
+-        Ok(())
++        Ok(false)
+     }
+ }
+ 
+diff --git a/magma-gpu/lib/util/sys/linux/tube.rs b/magma-gpu/lib/util/sys/linux/tube.rs
+index 985c53f..b781f18 100644
+--- a/magma-gpu/lib/util/sys/linux/tube.rs
++++ b/magma-gpu/lib/util/sys/linux/tube.rs
+@@ -72,6 +72,14 @@ impl TryFrom<SocketType> for TubeType {
+     }
+ }
+ 
++fn pc_unix_addr<P: AsRef<Path> + Arg>(path: P) -> MagmaGpuResult<SocketAddrUnix> {
++    if let Some(name) = path.as_ref().to_str().and_then(|s| s.strip_prefix('@')) {
++        Ok(SocketAddrUnix::new_abstract_name(name.as_bytes())?)
++    } else {
++        Ok(SocketAddrUnix::new(path)?)
++    }
++}
++
+ impl Tube {
+     pub fn new<P: AsRef<Path> + Arg>(path: P, kind: TubeType) -> MagmaGpuResult<Tube> {
+         let socket = match kind {
+@@ -89,7 +97,7 @@ impl Tube {
+             )?,
+         };
+ 
+-        let unix_addr = SocketAddrUnix::new(path)?;
++        let unix_addr = pc_unix_addr(path)?;
+         connect(&socket, &unix_addr)?;
+ 
+         Ok(Tube {
+@@ -186,7 +194,7 @@ impl Listener {
+             None,
+         )?;
+ 
+-        let unix_addr = SocketAddrUnix::new(path)?;
++        let unix_addr = pc_unix_addr(path)?;
+         bind(&socket, &unix_addr)?;
+         listen(&socket, 128)?;
+ 
+diff --git a/src/gfxstream.rs b/src/gfxstream.rs
+index 377b452..34b365a 100644
+--- a/src/gfxstream.rs
++++ b/src/gfxstream.rs
+@@ -556,7 +556,7 @@ impl Gfxstream {
+         ret_to_res(ret)?;
+ 
+         if stream_handle.handle_type == RUTABAGA_HANDLE_TYPE_PLATFORM_AHB {
+-            #[cfg(target_os = "android")]
++            #[cfg(all(target_os = "android", feature = "android_nativewindow"))]
+             {
+                 use crate::handle::AhbInfo;
+                 use nativewindow::AhbInfo as NativeAhbInfo;
+@@ -591,7 +591,7 @@ impl Gfxstream {
+                     metadata: ahb_info.data,
+                 })))
+             }
+-            #[cfg(not(target_os = "android"))]
++            #[cfg(not(all(target_os = "android", feature = "android_nativewindow")))]
+             {
+                 Err(RutabagaError::InvalidResourceId)
+             }
+@@ -837,7 +837,7 @@ impl RutabagaComponent for Gfxstream {
+                 }
+             }
+             RutabagaHandle::AhbInfo(ahb_info) => {
+-                #[cfg(target_os = "android")]
++                #[cfg(all(target_os = "android", feature = "android_nativewindow"))]
+                 {
+                     use nativewindow::AhbInfo as NativeAhbInfo;
+                     use nativewindow::HardwareBuffer;
+@@ -887,7 +887,7 @@ impl RutabagaComponent for Gfxstream {
+                         ret_to_res(ret)?;
+                     }
+                 }
+-                #[cfg(not(target_os = "android"))]
++                #[cfg(not(all(target_os = "android", feature = "android_nativewindow")))]
+                 {
+                     let _ = ahb_info;
+                     return Err(MagmaGpuError::InvalidMagmaHandle.into());
+diff --git a/src/rutabaga_gralloc/ahb.rs b/src/rutabaga_gralloc/ahb.rs
+index 2ba974e..e7bdf3c 100644
+--- a/src/rutabaga_gralloc/ahb.rs
++++ b/src/rutabaga_gralloc/ahb.rs
+@@ -3,7 +3,7 @@
+ 
+ //! Implements graphics buffer allocation using Android `AHardwareBuffer`.
+ 
+-#![cfg(target_os = "android")]
++#![cfg(all(target_os = "android", feature = "android_nativewindow"))]
+ 
+ use std::io::Error;
+ use std::os::fd::IntoRawFd;
+diff --git a/src/rutabaga_gralloc/formats.rs b/src/rutabaga_gralloc/formats.rs
+index ac87ed7..9835e1b 100644
+--- a/src/rutabaga_gralloc/formats.rs
++++ b/src/rutabaga_gralloc/formats.rs
+@@ -7,7 +7,7 @@
+ 
+ use std::fmt;
+ 
+-#[cfg(target_os = "android")]
++#[cfg(all(target_os = "android", feature = "android_nativewindow"))]
+ use nativewindow::AHardwareBuffer_Format;
+ #[cfg(feature = "vulkano")]
+ use vulkano::format::Format as VulkanFormat;
+@@ -58,11 +58,11 @@ pub const DRM_FORMAT_MOD_LINEAR: u64 = fourcc_mod_code(DRM_FORMAT_MOD_VENDOR_NON
+ pub const DRM_FORMAT_MOD_QCOM_COMPRESSED: u64 = fourcc_mod_code(DRM_FORMAT_MOD_VENDOR_QCOM, 1);
+ 
+ // Formats not exported by libnativewindow_rs.
+-#[cfg(target_os = "android")]
++#[cfg(all(target_os = "android", feature = "android_nativewindow"))]
+ const AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM: AHardwareBuffer_Format::Type = 5;
+-#[cfg(target_os = "android")]
++#[cfg(all(target_os = "android", feature = "android_nativewindow"))]
+ const AHARDWAREBUFFER_FORMAT_B10G10R10A2_UNORM: AHardwareBuffer_Format::Type = 0x43;
+-#[cfg(target_os = "android")]
++#[cfg(all(target_os = "android", feature = "android_nativewindow"))]
+ const AHARDWAREBUFFER_FORMAT_B10G10R10X2_UNORM: AHardwareBuffer_Format::Type = 0x44;
+ 
+ /// A [fourcc](https://en.wikipedia.org/wiki/FourCC) format identifier.
+@@ -162,7 +162,7 @@ impl DrmFormat {
+         }
+     }
+ 
+-    #[cfg(target_os = "android")]
++    #[cfg(all(target_os = "android", feature = "android_nativewindow"))]
+     /// Returns the Android AHardwareBuffer format from the DrmFormat.
+     pub fn ahb_format(&self) -> RutabagaResult<AHardwareBuffer_Format::Type> {
+         match self.to_bytes() {
+diff --git a/src/rutabaga_gralloc/gralloc.rs b/src/rutabaga_gralloc/gralloc.rs
+index 3a50d0c..8881667 100644
+--- a/src/rutabaga_gralloc/gralloc.rs
++++ b/src/rutabaga_gralloc/gralloc.rs
+@@ -15,7 +15,7 @@ use magma_gpu::util::Handle as MagmaGpuHandle;
+ use magma_gpu::util::MappedRegion;
+ 
+ use crate::handle::RutabagaHandle;
+-#[cfg(target_os = "android")]
++#[cfg(all(target_os = "android", feature = "android_nativewindow"))]
+ use crate::rutabaga_gralloc::ahb::AhbGralloc;
+ use crate::rutabaga_gralloc::formats::*;
+ #[cfg(feature = "gbm")]
+@@ -352,7 +352,7 @@ impl RutabagaGralloc {
+             }
+         }
+ 
+-        #[cfg(target_os = "android")]
++        #[cfg(all(target_os = "android", feature = "android_nativewindow"))]
+         if flags.uses_ahb() {
+             if let Ok(ahb) = AhbGralloc::init() {
+                 grallocs.insert(GrallocBackend::Ahb, ahb);
+diff --git a/src/virgl_renderer.rs b/src/virgl_renderer.rs
+index cfb88e9..bff46ea 100644
+--- a/src/virgl_renderer.rs
++++ b/src/virgl_renderer.rs
+@@ -550,7 +550,7 @@ impl VirglRenderer {
+         })
+     }
+ 
+-    #[cfg(all(target_os = "android", virgl_renderer_unstable))]
++    #[cfg(all(target_os = "android", feature = "android_nativewindow", virgl_renderer_unstable))]
+     fn export_ahb(&self, resource_id: u32) -> RutabagaResult<Option<Arc<RutabagaHandle>>> {
+         use std::os::fd::IntoRawFd;
+         use std::ptr::NonNull;
+@@ -592,7 +592,7 @@ impl VirglRenderer {
+     }
+ 
+     fn export_blob(&self, resource_id: u32) -> RutabagaResult<Arc<RutabagaHandle>> {
+-        #[cfg(all(target_os = "android", virgl_renderer_unstable))]
++        #[cfg(all(target_os = "android", feature = "android_nativewindow", virgl_renderer_unstable))]
+         if let Some(handle) = self.export_ahb(resource_id)? {
+             return Ok(handle);
+         }
+diff --git a/kumquat/server/src/lib.rs b/kumquat/server/src/lib.rs
+new file mode 100644
+index 0000000..e614a58
+--- /dev/null
++++ b/kumquat/server/src/lib.rs
+@@ -0,0 +1,128 @@
++// Copyright 2026 PhantomCore Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++mod kumquat;
++mod kumquat_gpu;
++
++use std::ffi::c_char;
++use std::ffi::CStr;
++use std::sync::mpsc;
++use std::sync::Mutex;
++use std::thread;
++
++use kumquat::KumquatBuilder;
++use magma_gpu::util::create_event_pair;
++use magma_gpu::util::EventSignaler;
++
++struct KumquatHandle {
++    stop_signaler: EventSignaler,
++    thread: Option<thread::JoinHandle<()>>,
++    socket_path: String,
++}
++
++static SERVER_HANDLE: Mutex<Option<KumquatHandle>> = Mutex::new(None);
++
++#[no_mangle]
++pub extern "C" fn pc_kumquat_start(socket_path: *const c_char) -> i32 {
++    if socket_path.is_null() {
++        return -1;
++    }
++    let path = match unsafe { CStr::from_ptr(socket_path) }.to_str() {
++        Ok(s) if !s.is_empty() => s.to_owned(),
++        _ => return -2,
++    };
++
++    let mut guard = match SERVER_HANDLE.lock() {
++        Ok(g) => g,
++        Err(_) => return -3,
++    };
++    if guard.is_some() {
++        return 0;
++    }
++
++    let (signaler, waiter) = match create_event_pair() {
++        Ok(p) => p,
++        Err(_) => return -4,
++    };
++
++    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), i32>>(1);
++    let thread_path = path.clone();
++
++    let handle = match thread::Builder::new()
++        .name("pc-kumquat".to_owned())
++        .spawn(move || {
++            let mut server = match KumquatBuilder::new()
++                .set_capset_names("gfxstream-vulkan".to_owned())
++                .set_remote_capset_names(String::new())
++                .set_broccolini_path(None)
++                .set_gpu_socket(Some(thread_path))
++                .set_renderer_features(String::new())
++                .build()
++            {
++                Ok(s) => s,
++                Err(e) => {
++                    log::error!("pc_kumquat_start build failed: {e}");
++                    let _ = ready_tx.send(Err(-5));
++                    return;
++                }
++            };
++
++            if let Err(e) = server.attach_shutdown(waiter) {
++                log::error!("pc_kumquat_start attach_shutdown failed: {e}");
++                let _ = ready_tx.send(Err(-6));
++                return;
++            }
++
++            let _ = ready_tx.send(Ok(()));
++
++            loop {
++                match server.run_once() {
++                    Ok(true) => break,
++                    Ok(false) => continue,
++                    Err(e) => {
++                        log::error!("pc_kumquat run_once failed: {e}");
++                        break;
++                    }
++                }
++            }
++        }) {
++        Ok(h) => h,
++        Err(_) => return -7,
++    };
++
++    match ready_rx.recv() {
++        Ok(Ok(())) => {
++            *guard = Some(KumquatHandle {
++                stop_signaler: signaler,
++                thread: Some(handle),
++                socket_path: path,
++            });
++            0
++        }
++        Ok(Err(code)) => {
++            let _ = handle.join();
++            code
++        }
++        Err(_) => {
++            let _ = handle.join();
++            -8
++        }
++    }
++}
++
++#[no_mangle]
++pub extern "C" fn pc_kumquat_stop() {
++    let maybe = match SERVER_HANDLE.lock() {
++        Ok(mut g) => g.take(),
++        Err(_) => None,
++    };
++    if let Some(mut h) = maybe {
++        let _ = h.stop_signaler.signal();
++        if let Some(t) = h.thread.take() {
++            let _ = t.join();
++        }
++        if !h.socket_path.starts_with('@') {
++            let _ = std::fs::remove_file(&h.socket_path);
++        }
++    }
++}

@@ -1,0 +1,3 @@
+native/include/pc/pc_gfx.h	/* 消费者：占位后复查，保证生产者不会覆写正在上传的槽 */
+native/host_tests/binderd_test.c	    char dir[] = "/tmp/pc-binderd-test-XXXXXX";
+native/host_tests/props_test.c	    char tmp[] = "/tmp/pcprops.XXXXXX";

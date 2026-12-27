@@ -1,0 +1,373 @@
+package io.github.shtouq.phantomcore
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.ApplicationInfo
+import android.os.IBinder
+import android.os.Parcel
+import android.util.Log
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * GuestService —— 前台服务（specialUse）。
+ * 启动前先在 :gpu_probe 隔离探测 GPU 能力，按需拉起 :gpu_slot，再启动 libphantom_init.so 监督进程。
+ */
+class GuestService : Service() {
+    companion object {
+        const val ACTION_START = "io.github.shtouq.phantomcore.START"
+        const val ACTION_STOP = "io.github.shtouq.phantomcore.STOP"
+        const val EXTRA_GPU_FORCE = "pc.gpu.force"
+        const val EXTRA_GPU_CRASH_PROBE = "pc.gpu.crash_probe"
+        const val EXTRA_BACKEND = "pc.backend"
+        private const val TAG = "PC_SVC"
+        private const val CHANNEL = "pc_guest"
+        @Volatile var process: Process? = null
+            private set
+
+        fun isRunning(): Boolean = process?.isAlive == true
+
+        @Volatile private var starting = false
+        @Volatile private var startEpoch = 0
+    }
+
+    private var slotConn: ServiceConnection? = null
+    private var slotBinder: IBinder? = null
+    private var hwConn: ServiceConnection? = null
+    private var hwBinder: IBinder? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                startEpoch++
+                starting = false
+                stopGuest()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            else -> {
+                val forceExtra = intent?.getStringExtra(EXTRA_GPU_FORCE) ?: ""
+                val crashExtra = intent?.getStringExtra(EXTRA_GPU_CRASH_PROBE) ?: ""
+                val backendExtra = intent?.getStringExtra(EXTRA_BACKEND) ?: ""
+                startForeground(1, notification())
+                startGuest(forceExtra, crashExtra, backendExtra)
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun notification(): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "PhantomCore guest", NotificationManager.IMPORTANCE_LOW))
+        return Notification.Builder(this, CHANNEL)
+            .setContentTitle("PhantomCore")
+            .setContentText("Guest running")
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .build()
+    }
+
+    private fun writeGpuSession(backend: String, sessionId: Long) {
+        val dir = File(filesDir, "run").apply { mkdirs() }
+        val target = File(dir, "gpu_session.txt")
+        val tmp = File(dir, "gpu_session.txt.tmp")
+        tmp.writeText("backend=$backend\nsession_id=$sessionId\n")
+        if (!tmp.renameTo(target)) {
+            target.writeText("backend=$backend\nsession_id=$sessionId\n")
+            tmp.delete()
+        }
+    }
+
+    private fun startGpuSlot(backend: String, sessionId: Long): Boolean {
+        stopGpuSlot()
+        val ref = AtomicReference<IBinder?>(null)
+        val latch = CountDownLatch(1)
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                ref.set(service)
+                latch.countDown()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                slotBinder = null
+            }
+        }
+        val intent = Intent(this, GpuSlotService::class.java)
+        val bound = try {
+            bindService(intent, conn, Context.BIND_AUTO_CREATE)
+        } catch (t: Throwable) {
+            Log.e(TAG, "bind :gpu_slot failed", t)
+            false
+        }
+        if (!bound) return false
+        if (!latch.await(5000, TimeUnit.MILLISECONDS)) {
+            try { unbindService(conn) } catch (_: Throwable) {}
+            return false
+        }
+        val b = ref.get() ?: run {
+            try { unbindService(conn) } catch (_: Throwable) {}
+            return false
+        }
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        val ok = try {
+            data.writeInterfaceToken(GpuSlotService.DESCRIPTOR)
+            data.writeString(filesDir.absolutePath)
+            data.writeString(backend)
+            data.writeLong(sessionId)
+            b.transact(GpuSlotService.TX_START, data, reply, 0)
+            reply.readException()
+            reply.readInt() == 1
+        } catch (t: Throwable) {
+            Log.e(TAG, ":gpu_slot TX_START failed", t)
+            false
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+        if (!ok) {
+            try { unbindService(conn) } catch (_: Throwable) {}
+            return false
+        }
+        slotConn = conn
+        slotBinder = b
+        // 等待监听 socket 就绪（vk 模式额外等待 kumquat-gpu-0 就绪，最多 5 秒）
+        val gpuSock = File(filesDir, "run/gs/pc_gpu")
+        val outSock = File(filesDir, "run/gpu_out.sock")
+        val kqSock = File(filesDir, "run/gs/kumquat-gpu-0")
+        val waitMs = if (backend == "vk") 5000L else 3000L
+        val deadline = System.currentTimeMillis() + waitMs
+        while (System.currentTimeMillis() < deadline) {
+            val ready = gpuSock.exists() && outSock.exists() && (backend != "vk" || kqSock.exists())
+            if (ready) return true
+            try { Thread.sleep(50) } catch (_: InterruptedException) { break }
+        }
+        return gpuSock.exists() && outSock.exists() && (backend != "vk" || kqSock.exists())
+    }
+
+    private fun stopGpuSlot() {
+        val b = slotBinder
+        if (b != null) {
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(GpuSlotService.DESCRIPTOR)
+                b.transact(GpuSlotService.TX_STOP, data, reply, 0)
+                reply.readException()
+            } catch (_: Throwable) {
+            } finally {
+                data.recycle()
+                reply.recycle()
+            }
+        }
+        slotBinder = null
+        slotConn?.let {
+            try { unbindService(it) } catch (_: Throwable) {}
+        }
+        slotConn = null
+    }
+
+    private fun startHwBridge(): Boolean {
+        stopHwBridge()
+        val ref = AtomicReference<IBinder?>(null)
+        val latch = CountDownLatch(1)
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                ref.set(service)
+                latch.countDown()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                hwBinder = null
+            }
+        }
+        val intent = Intent(this, HwBridgeService::class.java)
+        val bound = try {
+            bindService(intent, conn, Context.BIND_AUTO_CREATE)
+        } catch (t: Throwable) {
+            Log.e(TAG, "bind :hw_bridge failed", t)
+            false
+        }
+        if (!bound) return false
+        if (!latch.await(5000, TimeUnit.MILLISECONDS)) {
+            try { unbindService(conn) } catch (_: Throwable) {}
+            return false
+        }
+        val b = ref.get() ?: run {
+            try { unbindService(conn) } catch (_: Throwable) {}
+            return false
+        }
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        val ok = try {
+            data.writeInterfaceToken(HwBridgeService.DESCRIPTOR)
+            data.writeString(filesDir.absolutePath)
+            b.transact(HwBridgeService.TX_START, data, reply, 0)
+            reply.readException()
+            reply.readInt() == 1
+        } catch (t: Throwable) {
+            Log.e(TAG, ":hw_bridge TX_START failed", t)
+            false
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+        if (!ok) {
+            try { unbindService(conn) } catch (_: Throwable) {}
+            return false
+        }
+        hwConn = conn
+        hwBinder = b
+        val hwSock = File(filesDir, "run/gs/pc_hw")
+        val deadline = System.currentTimeMillis() + 3000L
+        while (System.currentTimeMillis() < deadline) {
+            if (hwSock.exists()) return true
+            try { Thread.sleep(50) } catch (_: InterruptedException) { break }
+        }
+        return hwSock.exists()
+    }
+
+    private fun stopHwBridge() {
+        val b = hwBinder
+        if (b != null) {
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(HwBridgeService.DESCRIPTOR)
+                b.transact(HwBridgeService.TX_STOP, data, reply, 0)
+                reply.readException()
+            } catch (_: Throwable) {
+            } finally {
+                data.recycle()
+                reply.recycle()
+            }
+        }
+        hwBinder = null
+        hwConn?.let {
+            try { unbindService(it) } catch (_: Throwable) {}
+        }
+        hwConn = null
+    }
+
+    /** 清理上一会话残留的 GPU 会话与 socket，防止冷启时 Surface 误连旧端点 */
+    private fun clearGpuRunFiles() {
+        try { File(filesDir, "run/gpu_session.txt").delete() } catch (_: Throwable) {}
+        try { File(filesDir, "run/gpu_out.sock").delete() } catch (_: Throwable) {}
+        try { File(filesDir, "run/gs/pc_gpu").delete() } catch (_: Throwable) {}
+        try { File(filesDir, "run/gs/kumquat-gpu-0").delete() } catch (_: Throwable) {}
+        try { File(filesDir, "run/gs/pc_hw").delete() } catch (_: Throwable) {}
+    }
+
+    private fun startGuest(forceExtra: String, crashExtra: String, backendExtra: String) {
+        val epoch: Int
+        synchronized(this) {
+            if (isRunning() || starting) {
+                Log.i(TAG, "supervisor already running")
+                return
+            }
+            starting = true
+            epoch = startEpoch
+            clearGpuRunFiles()
+        }
+        Thread({
+            try {
+                val verify = RootfsInstaller.verifyRootfs(this)
+                val deployed = RootfsInstaller.deployGuestPrograms(this)
+                val ppk = PpkDetector.detectBeforeGuestStart(this)
+                val sessionId = System.currentTimeMillis()
+                // 在独立 :gpu_probe 进程中执行能力探测
+                val gpu = GpuBackend.runIsolatedProbe(this, forceExtra, crashExtra)
+                var activeBackend = gpu.selected
+                if (activeBackend == "gles" || activeBackend == "vk") {
+                    if (!startGpuSlot(activeBackend, sessionId)) {
+                        Log.w(TAG, ":gpu_slot failed to start, falling back to shm")
+                        activeBackend = "shm"
+                    }
+                } else {
+                    stopGpuSlot()
+                }
+                writeGpuSession(activeBackend, sessionId)
+                val hwOk = startHwBridge()
+                Log.i(TAG, "$verify; deployed=$deployed; ppk=${ppk.state}; gpu=$activeBackend (${gpu.reason}); hw=$hwOk")
+                if (epoch != startEpoch) {
+                    stopHwBridge()
+                    stopGpuSlot()
+                    Log.i(TAG, "start cancelled before supervisor launch")
+                    return@Thread
+                }
+                synchronized(this) {
+                    if (epoch != startEpoch || isRunning()) return@synchronized
+                    val exe = File(applicationInfo.nativeLibraryDir, "libphantom_init.so")
+                    val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                    val args = mutableListOf(
+                        exe.absolutePath,
+                        "--files=${filesDir.absolutePath}",
+                        "--nlib=${applicationInfo.nativeLibraryDir}"
+                    )
+                    if (isDebuggable) {
+                        args.add("--debuggable")
+                        // 仅 debuggable 包允许显式切换后端做隔离验证，默认维持 ULX
+                        if (backendExtra == "ulx" || backendExtra == "gvisor") {
+                            args.add("--backend=$backendExtra")
+                        }
+                    }
+                    val pb = ProcessBuilder(args)
+                    pb.redirectErrorStream(true)
+                    try {
+                        startFrameLog()
+                        val p = pb.start()
+                        process = p
+                        Thread {
+                            p.inputStream.bufferedReader().forEachLine { Log.i("PC_INIT_OUT", it) }
+                            Log.i(TAG, "supervisor exited: ${p.waitFor()}")
+                        }.start()
+                        Log.i(TAG, "supervisor started: ${exe.absolutePath}")
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "failed to start supervisor", t)
+                    }
+                }
+            } finally {
+                starting = false
+            }
+        }, "pc-guest-start").start()
+    }
+
+    /** frames.csv 按 Guest 启动会话初始化；之后渲染端只追加，Surface 重建不会清空 */
+    private fun startFrameLog() {
+        val csv = File(filesDir, "diag/frames.csv")
+        csv.parentFile?.mkdirs()
+        csv.writeText("seq,guest_mono_ns,host_mono_ns,crc_ok\n")
+        if (CtlClient.loaded) {
+            try { GuestSurfaceView.nativeResetTouchLog(filesDir.absolutePath) } catch (_: Throwable) {}
+        }
+    }
+
+    @Synchronized
+    private fun stopGuest() {
+        CtlClient.call(filesDir.absolutePath, CtlClient.CMD_STOP)
+        process?.let {
+            try { it.destroy() } catch (_: Throwable) {}
+        }
+        process = null
+        stopHwBridge()
+        stopGpuSlot()
+        clearGpuRunFiles()
+    }
+
+    override fun onDestroy() {
+        startEpoch++
+        starting = false
+        stopGuest()
+        super.onDestroy()
+    }
+}

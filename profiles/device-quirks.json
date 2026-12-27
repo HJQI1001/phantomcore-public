@@ -1,0 +1,22 @@
+{
+  "schema": "pc-device-quirks-v1",
+  "license": "MIT",
+  "rules": [
+    {
+      "rule_id": "hisilicon_k51043_direct_panic",
+      "match_kernel_prefix": "5.10.43",
+      "match_soc_regex": "(?i)kirin9000s",
+      "match_gl_renderer_regex": "",
+      "action": "FORCE_SAFE_BACKEND",
+      "user_notice_key": "quirk_kernel_reboot_guard"
+    },
+    {
+      "rule_id": "adreno5xx_legacy_vk_fallback",
+      "match_kernel_prefix": "",
+      "match_soc_regex": "",
+      "match_gl_renderer_regex": "(?i)Adreno.*(506|508|509|510|512)",
+      "action": "FORCE_GLES_TRANSLATE",
+      "user_notice_key": "quirk_legacy_gpu_gles_mode"
+    }
+  ]
+}

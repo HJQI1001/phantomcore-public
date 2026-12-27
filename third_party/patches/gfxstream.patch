@@ -1,0 +1,1208 @@
+diff --git a/host/color_buffer.cpp b/host/color_buffer.cpp
+index 47b3e17..3ab3df3 100644
+--- a/host/color_buffer.cpp
++++ b/host/color_buffer.cpp
+@@ -1033,6 +1033,9 @@ bool ColorBuffer::Impl::flushFromGl() {
+ }
+ 
+ bool ColorBuffer::Impl::flushFromGlLocked() {
++#if !GFXSTREAM_ENABLE_HOST_GLES
++    return true;
++#else
+     if (!(mColorBufferGl && mColorBufferVk && mHasVkImageBacking)) {
+         return true;
+     }
+@@ -1067,6 +1070,7 @@ bool ColorBuffer::Impl::flushFromGlLocked() {
+         return invalidateForVkLocked();
+     }
+     return true;
++#endif
+ }
+ 
+ bool ColorBuffer::Impl::flushFromVk() {
+@@ -1075,6 +1079,9 @@ bool ColorBuffer::Impl::flushFromVk() {
+ }
+ 
+ bool ColorBuffer::Impl::flushFromVkLocked() {
++#if !GFXSTREAM_ENABLE_HOST_GLES
++    return true;
++#else
+     if (!(mColorBufferGl && mColorBufferVk && mHasVkImageBacking)) {
+         return true;
+     }
+@@ -1124,6 +1131,7 @@ bool ColorBuffer::Impl::flushFromVkLocked() {
+ #endif
+     mGlTexDirty = false;
+     return true;
++#endif
+ }
+ 
+ bool ColorBuffer::Impl::flushFromVkBytes(const void* bytes, size_t bytesSize) {
+@@ -1132,6 +1140,9 @@ bool ColorBuffer::Impl::flushFromVkBytes(const void* bytes, size_t bytesSize) {
+ }
+ 
+ bool ColorBuffer::Impl::flushFromVkBytesLocked(const void* bytes, size_t bytesSize) {
++#if !GFXSTREAM_ENABLE_HOST_GLES
++    return true;
++#else
+     if (!(mColorBufferGl && mColorBufferVk)) {
+         return true;
+     }
+@@ -1171,9 +1182,13 @@ bool ColorBuffer::Impl::flushFromVkBytesLocked(const void* bytes, size_t bytesSi
+ #endif
+     mGlTexDirty = false;
+     return true;
++#endif
+ }
+ 
+ bool ColorBuffer::Impl::invalidateForGl() {
++#if !GFXSTREAM_ENABLE_HOST_GLES
++    return true;
++#else
+     std::lock_guard<std::mutex> lock(mSyncMutex);
+     if (!(mColorBufferGl && mColorBufferVk && mHasVkImageBacking)) {
+         return true;
+@@ -1190,6 +1205,7 @@ bool ColorBuffer::Impl::invalidateForGl() {
+     // ColorBufferGl is currently considered the "main" backing. If this changes,
+     // the GL backing should be updated from the "main" backing.
+     return true;
++#endif
+ }
+ 
+ bool ColorBuffer::Impl::invalidateForVk() {
+@@ -1198,6 +1214,9 @@ bool ColorBuffer::Impl::invalidateForVk() {
+ }
+ 
+ bool ColorBuffer::Impl::invalidateForVkLocked() {
++#if !GFXSTREAM_ENABLE_HOST_GLES
++    return true;
++#else
+     if (!(mColorBufferGl && mColorBufferVk && mHasVkImageBacking)) {
+         return true;
+     }
+@@ -1249,6 +1268,7 @@ bool ColorBuffer::Impl::invalidateForVkLocked() {
+ #endif
+     mGlTexDirty = false;
+     return true;
++#endif
+ }
+ 
+ std::optional<BlobDescriptorInfo> ColorBuffer::Impl::exportBlob() {
+diff --git a/host/frame_buffer.cpp b/host/frame_buffer.cpp
+index 4432afe..24ae17f 100644
+--- a/host/frame_buffer.cpp
++++ b/host/frame_buffer.cpp
+@@ -525,14 +525,18 @@ class FrameBuffer::Impl : public gfxstream::base::EventNotificationSupport<Frame
+     }
+ 
+     void lockContextStructureRead() {
++#if GFXSTREAM_ENABLE_HOST_GLES
+         if (m_emulationGl) {
+             m_emulationGl->lockContextStructureRead();
+         }
++#endif
+     }
+     void unlockContextStructureRead() {
++#if GFXSTREAM_ENABLE_HOST_GLES
+         if (m_emulationGl) {
+             m_emulationGl->unlockContextStructureRead();
+         }
++#endif
+     }
+ 
+     // For use with sync threads and otherwise, any time we need a GL context
+@@ -630,6 +634,9 @@ class FrameBuffer::Impl : public gfxstream::base::EventNotificationSupport<Frame
+     gfxstream::base::Lock& getGlobalLock() override LOCK_RETURNED(m_lock);
+     void lockGlobalState() override ACQUIRE(getGlobalLock());
+     void unlockGlobalState() override RELEASE(getGlobalLock());
++#if !GFXSTREAM_ENABLE_HOST_GLES
++    bool bindContext(uint32_t, uint32_t, uint32_t) override { return false; }
++#endif
+ 
+     void invalidateColorBuffer(uint32_t colorBufferHandle) override;
+     void flushColorBuffer(uint32_t colorBufferHandle) override;
+@@ -759,13 +766,21 @@ class FrameBuffer::Impl : public gfxstream::base::EventNotificationSupport<Frame
+ 
+     gl::EmulationGl& getEmulationGl();
+     gl::EmulationGl* getEmulationGlPtr();
+-    bool hasEmulationGl() const { return m_emulationGl != nullptr; }
++#endif
++    bool hasEmulationGl() const {
++#if GFXSTREAM_ENABLE_HOST_GLES
++        return m_emulationGl != nullptr;
++#else
++        return false;
++#endif
++    }
+ 
+     vk::VkEmulation& getEmulationVk();
+     bool hasEmulationVk() const { return m_emulationVk != nullptr; }
+ 
+     bool setColorBufferVulkanMode(HandleType colorBufferHandle, uint32_t mode);
+     int32_t mapGpaToBufferHandle(uint32_t bufferHandle, uint64_t gpa, uint64_t size);
++#if GFXSTREAM_ENABLE_HOST_GLES
+ 
+     bool getRenderOpt(RenderOpt* opt) const;
+ 
+@@ -1105,7 +1120,9 @@ class FrameBuffer::Impl : public gfxstream::base::EventNotificationSupport<Frame
+     void dispatchPostCallbacks(HandleType postedColorBufferHandle,
+                                const ColorBufferPtr& postedColorBuffer, bool repaint,
+                                std::optional<uint32_t> postedDisplayId);
++#if GFXSTREAM_ENABLE_HOST_GLES
+     ReadbackWorker* m_readbackWorker = nullptr;
++#endif
+     gfxstream::base::WorkerThread<Readback> m_readbackThread;
+     std::atomic_bool m_readbackThreadStarted = false;
+ 
+@@ -1290,7 +1307,12 @@ class FrameBuffer::Impl : public gfxstream::base::EventNotificationSupport<Frame
+     std::map<int, DisplayConfig> mDisplayConfigs;
+     int mDisplayActiveConfigId = -1;
+ 
++#if GFXSTREAM_ENABLE_HOST_GLES
+     std::unique_ptr<gl::EmulationGl> m_emulationGl;
++    gl::EmulationGl* getEmulationGlRaw() const { return m_emulationGl.get(); }
++#else
++    gl::EmulationGl* getEmulationGlRaw() const { return nullptr; }
++#endif
+ 
+     // The host associates color buffers with guest processes for memory
+     // cleanup. Guest processes are identified with a host generated unique ID.
+@@ -1611,10 +1633,12 @@ std::unique_ptr<FrameBuffer::Impl> FrameBuffer::Impl::Create(FrameBuffer* frameb
+     if (!impl->m_emulationVk || !impl->m_emulationVk->supportsPhysicalDeviceIDProperties()) {
+         vulkanInteropSupported = false;
+     }
++#if !GFXSTREAM_ENABLE_HOST_GLES
++    vulkanInteropSupported = false;
++#else
+     if (!impl->m_emulationGl) {
+         vulkanInteropSupported = false;
+     } else {
+-#if GFXSTREAM_ENABLE_HOST_GLES
+         if (!impl->m_emulationGl->isGlesVulkanInteropSupported()) {
+             vulkanInteropSupported = false;
+         }
+@@ -1622,8 +1646,8 @@ std::unique_ptr<FrameBuffer::Impl> FrameBuffer::Impl::Create(FrameBuffer* frameb
+         if (!glesDeviceUuid || glesDeviceUuid != impl->m_vulkanUUID) {
+             vulkanInteropSupported = false;
+         }
+-#endif
+     }
++#endif
+ 
+     if (gfxstream::base::getEnvironmentVariable("ANDROID_EMU_VK_ICD") == "lavapipe"
+             || gfxstream::base::getEnvironmentVariable("ANDROID_EMU_VK_ICD") == "swiftshader") {
+@@ -1690,7 +1714,7 @@ std::unique_ptr<FrameBuffer::Impl> FrameBuffer::Impl::Create(FrameBuffer* frameb
+ #if GFXSTREAM_ENABLE_HOST_GLES
+         PostWorkerGl* postWorkerGl =
+             new PostWorkerGl(shouldPostOnlyOnMainThread, impl.get(), impl->m_compositor,
+-                             impl->m_displayGl, impl->m_emulationGl.get());
++                             impl->m_displayGl, impl->getEmulationGlRaw());
+         impl->m_postWorker.reset(postWorkerGl);
+         impl->m_displaySurfaceUsers.push_back(postWorkerGl);
+ #endif
+@@ -1705,7 +1729,7 @@ std::unique_ptr<FrameBuffer::Impl> FrameBuffer::Impl::Create(FrameBuffer* frameb
+     // swapchain, then don't initialize SyncThread worker threads with EGL
+     // contexts.
+     SyncThread::initialize(
+-        /* hasGL */ impl->m_emulationGl != nullptr);
++        /* hasGL */ impl->hasEmulationGl());
+ 
+     // Start the vsync thread
+     const uint64_t kOneSecondNs = 1000000000ULL;
+@@ -1814,9 +1838,11 @@ FrameBuffer::Impl::~Impl() {
+     }
+     m_colorBufferDelayedCloseList.clear();
+ 
++#if GFXSTREAM_ENABLE_HOST_GLES
+     if (m_emulationGl) {
+         m_emulationGl.reset();
+     }
++#endif
+     if (m_emulationVk) {
+         vk::VkDecoderGlobalState::reset();
+         m_emulationVk.reset();
+@@ -1824,6 +1850,10 @@ FrameBuffer::Impl::~Impl() {
+ }
+ 
+ WorkerProcessingResult FrameBuffer::Impl::sendReadbackWorkerCmd(const Readback& readback) {
++#if !GFXSTREAM_ENABLE_HOST_GLES
++    return readback.cmd == ReadbackCmd::Exit ? WorkerProcessingResult::Stop
++                                             : WorkerProcessingResult::Continue;
++#else
+     if (readback.cmd == ReadbackCmd::Exit) {
+         if (m_readbackWorker) {
+             m_readbackWorker->deinit();
+@@ -1855,6 +1885,7 @@ WorkerProcessingResult FrameBuffer::Impl::sendReadbackWorkerCmd(const Readback&
+         return WorkerProcessingResult::Stop;
+     }
+     return WorkerProcessingResult::Stop;
++#endif
+ }
+ 
+ WorkerProcessingResult FrameBuffer::Impl::postWorkerFunc(Post& post) {
+@@ -1982,7 +2013,7 @@ void FrameBuffer::Impl::setPostCallback(Renderer::OnPostCallback onPost, void* o
+             GFXSTREAM_ERROR("display %d already configured for recording", displayId);
+             return;
+         }
+-        if (hasEmulationGl() && !m_readbackThreadStarted.load(std::memory_order_acquire)) {
++        if (this->hasEmulationGl() && !m_readbackThreadStarted.load(std::memory_order_acquire)) {
+             m_readbackThread.start();
+             m_readbackThread.enqueue({ ReadbackCmd::Init });
+             m_readbackThreadStarted.store(true, std::memory_order_release);
+@@ -2115,8 +2146,8 @@ bool FrameBuffer::Impl::setupSubWindow(FBNativeWindowType p_window, int wx, int
+             if (m_displayVk) {
+                 m_displaySurface = m_emulationVk->createDisplaySurface(
+                     m_subWin, m_windowWidth * dpr, m_windowHeight * dpr);
+-            } else if (m_emulationGl) {
+ #if GFXSTREAM_ENABLE_HOST_GLES
++            } else if (m_emulationGl) {
+                 m_displaySurface = m_emulationGl->createWindowSurface(m_windowWidth * dpr,
+                                                                       m_windowHeight * dpr,
+                                                                       m_subWin);
+@@ -2149,6 +2180,7 @@ bool FrameBuffer::Impl::setupSubWindow(FBNativeWindowType p_window, int wx, int
+                 success = true;
+             } else {
+                 // Display surface creation failed.
++#if GFXSTREAM_ENABLE_HOST_GLES
+                 if (m_emulationGl) {
+                     // NOTE: This can typically happen with software-only renderers like OSMesa.
+                     destroySubWindow(m_subWin);
+@@ -2156,6 +2188,9 @@ bool FrameBuffer::Impl::setupSubWindow(FBNativeWindowType p_window, int wx, int
+                 } else {
+                     GFXSTREAM_FATAL("Failed to create DisplaySurface.");
+                 }
++#else
++                GFXSTREAM_FATAL("Failed to create DisplaySurface.");
++#endif
+             }
+         }
+     }
+@@ -2335,9 +2370,11 @@ uint32_t FrameBuffer::Impl::genHandleLocked() NO_THREAD_SAFETY_ANALYSIS {
+ 
+ bool FrameBuffer::Impl::isFormatSupported(GfxstreamFormat format) {
+     bool supported = true;
++#if GFXSTREAM_ENABLE_HOST_GLES
+     if (m_emulationGl) {
+         supported &= m_emulationGl->isFormatSupported(format);
+     }
++#endif
+     if (m_emulationVk) {
+         supported &= m_emulationVk->isFormatSupported(format);
+     }
+@@ -2440,7 +2477,7 @@ bool FrameBuffer::Impl::createColorBufferWithResourceHandleLocked(int p_width, i
+                                                                   GfxstreamFormat format,
+                                                                   HandleType handle,
+                                                                   bool linear) {
+-    ColorBufferPtr cb = ColorBuffer::create(m_emulationGl.get(), m_emulationVk.get(), p_width,
++    ColorBufferPtr cb = ColorBuffer::create(getEmulationGlRaw(), m_emulationVk.get(), p_width,
+                                             p_height, format, handle, nullptr /*stream*/, linear);
+     if (cb.get() == nullptr) {
+         GFXSTREAM_ERROR("Failed to create ColorBuffer:%d format:%d with:%d height:%d", handle,
+@@ -2477,7 +2514,7 @@ bool FrameBuffer::Impl::createBufferWithResourceHandleLocked(uint64_t p_size, Ha
+         return false;
+     }
+ 
+-    BufferPtr buffer(Buffer::create(m_emulationGl.get(), m_emulationVk.get(), p_size, handle));
++    BufferPtr buffer(Buffer::create(getEmulationGlRaw(), m_emulationVk.get(), p_size, handle));
+     if (!buffer) {
+         GFXSTREAM_ERROR("Create buffer failed.");
+         return false;
+@@ -2598,7 +2635,7 @@ bool FrameBuffer::Impl::importBuffer(
+     }
+ 
+     BufferPtr buffer(
+-        Buffer::import(m_emulationGl.get(), m_emulationVk.get(), handle, importHandle, importData));
++        Buffer::import(getEmulationGlRaw(), m_emulationVk.get(), handle, importHandle, importData));
+     if (!buffer) {
+         GFXSTREAM_ERROR("Import buffer %d failed.", handle);
+         return false;
+@@ -2622,7 +2659,7 @@ bool FrameBuffer::Impl::importColorBuffer(
+         return false;
+     }
+ 
+-    ColorBufferPtr cb = ColorBuffer::import(m_emulationGl.get(), m_emulationVk.get(), handle,
++    ColorBufferPtr cb = ColorBuffer::import(getEmulationGlRaw(), m_emulationVk.get(), handle,
+                                             importHandle, importData);
+     if (cb.get() == nullptr) {
+         GFXSTREAM_ERROR("Failed to import ColorBuffer:%d", handle);
+@@ -2863,8 +2900,8 @@ std::vector<HandleType> FrameBuffer::Impl::cleanupProcGLObjects_locked(uint64_t
+     sweepColorBuffersLocked();
+     std::vector<HandleType> colorBuffersToCleanup;
+     {
+-        std::unique_ptr<RecursiveScopedContextBind> bind = nullptr;
+ #if GFXSTREAM_ENABLE_HOST_GLES
++        std::unique_ptr<RecursiveScopedContextBind> bind = nullptr;
+         if (m_emulationGl) {
+             bind = std::make_unique<RecursiveScopedContextBind>(getPbufferSurfaceContextHelper());
+         }
+@@ -3387,10 +3424,13 @@ void FrameBuffer::Impl::deliverToPostCallback(uint32_t displayId, onPost& callba
+ 
+     ensureReadbackWorker();
+     if (!asyncReadbackSupported()) {
++#if GFXSTREAM_ENABLE_HOST_GLES
+         if (m_readbackWorker) {
+             m_readbackWorker->doNextReadbackSync(sourceColorBuffer.get(), callbackEntry.img.data(),
+                                                  callbackEntry.readBgra);
+-        } else if (vk::ColorBufferVk* colorBufferVk = sourceColorBuffer->getColorBufferVk()) {
++        } else
++#endif
++        if (vk::ColorBufferVk* colorBufferVk = sourceColorBuffer->getColorBufferVk()) {
+             if (!readColorBufferVkForPost(displayId, sourceColorBuffer.get(), colorBufferVk,
+                                           callbackEntry.img, callbackEntry.readBgra)) {
+                 return;
+@@ -3404,6 +3444,7 @@ void FrameBuffer::Impl::deliverToPostCallback(uint32_t displayId, onPost& callba
+         return;
+     }
+ 
++#if GFXSTREAM_ENABLE_HOST_GLES
+     const bool readSynchronously = repaint || !callbackEntry.readbackPrimed;
+     callbackEntry.readbackPrimed = true;
+     const auto readbackResult =
+@@ -3414,6 +3455,7 @@ void FrameBuffer::Impl::deliverToPostCallback(uint32_t displayId, onPost& callba
+     if (readbackResult == ReadbackWorker::DoNextReadbackResult::OK_READY_FOR_READ) {
+         doPostCallback(callbackEntry.img.data(), displayId);
+     }
++#endif
+ }
+ 
+ // Delivers a newly posted ColorBuffer to the post callback(s) in m_onPost.
+@@ -3521,6 +3563,7 @@ void FrameBuffer::Impl::flushReadPipeline(int displayId) {
+         return;
+     }
+ 
++#if GFXSTREAM_ENABLE_HOST_GLES
+     ensureReadbackWorker();
+     if (!m_readbackWorker) {
+         return;
+@@ -3535,6 +3578,7 @@ void FrameBuffer::Impl::flushReadPipeline(int displayId) {
+     if (flushResult == ReadbackWorker::FlushResult::OK_READY_FOR_READ) {
+         doPostCallback(nullptr, displayId);
+     }
++#endif
+ }
+ 
+ void FrameBuffer::Impl::ensureReadbackWorker() {
+@@ -4423,8 +4467,8 @@ bool FrameBuffer::Impl::onSave(Stream* stream,
+     GFXSTREAM_DEBUG("snapshot save: save framebuffer");
+     stream->putBe32(kFramebufferSnapshotVersionNumber);
+ 
+-    std::unique_ptr<RecursiveScopedContextBind> bind;
+ #if GFXSTREAM_ENABLE_HOST_GLES
++    std::unique_ptr<RecursiveScopedContextBind> bind;
+     if (m_emulationGl) {
+         // Some snapshot commands try using GL.
+         bind = std::make_unique<RecursiveScopedContextBind>(getPbufferSurfaceContextHelper());
+@@ -4493,7 +4537,9 @@ bool FrameBuffer::Impl::onSave(Stream* stream,
+     // We don't need to save |m_colorBufferCloseTsMap| here - there's enough
+     // information to reconstruct it when loading.
+     uint64_t now = gfxstream::base::getUnixTimeUs();
++#if GFXSTREAM_ENABLE_HOST_GLES
+     bind.reset();
++#endif
+ 
+     {
+         AutoLock colorBufferMapLock(m_colorBufferMapLock);
+@@ -4785,7 +4831,7 @@ bool FrameBuffer::Impl::onLoad(Stream* stream,
+             [this, now](Stream* stream)
+                 -> std::optional<std::pair<HandleType, ReferenceCountedColorBuffer>> {
+                 ColorBufferPtr cb =
+-                    ColorBuffer::onLoad(m_emulationGl.get(), m_emulationVk.get(), stream);
++                    ColorBuffer::onLoad(getEmulationGlRaw(), m_emulationVk.get(), stream);
+                 if (!cb) {
+                     GFXSTREAM_ERROR("Cannot load color buffer for the snapshot!");
+                     return std::nullopt;
+@@ -4876,8 +4922,8 @@ bool FrameBuffer::Impl::onLoad(Stream* stream,
+ 
+     {
+         AutoLock colorBufferMapLock(m_colorBufferMapLock);
+-        std::unique_ptr<RecursiveScopedContextBind> bind;
+ #if GFXSTREAM_ENABLE_HOST_GLES
++        std::unique_ptr<RecursiveScopedContextBind> bind;
+         if (m_emulationGl) {
+             // Some snapshot commands try using GL.
+             bind = std::make_unique<RecursiveScopedContextBind>(getPbufferSurfaceContextHelper());
+@@ -5448,6 +5494,7 @@ HandleType FrameBuffer::Impl::getEmulatedEglWindowSurfaceColorBufferHandle(Handl
+     AutoLock mutex(m_lock);
+     return m_emulationGl->getWindowSurfaceColorBufferHandle(p_surface);
+ }
++#endif
+ 
+ void FrameBuffer::Impl::setScreenMask(int width, int height, const uint8_t* rgbaData) {
+     m_compositor->setScreenMask(width, height, rgbaData);
+@@ -5567,12 +5614,15 @@ void FrameBuffer::Impl::unregisterVulkanInstance(uint64_t /*id*/) const {}
+ 
+ void FrameBuffer::Impl::createTrivialContext(HandleType shared, HandleType* contextOut,
+                                              HandleType* surfOut) NO_THREAD_SAFETY_ANALYSIS {
++#if GFXSTREAM_ENABLE_HOST_GLES
+     AutoLock mutex(m_lock);
+     AutoLock colorBufferMapLock(m_colorBufferMapLock);
+     if (m_emulationGl) {
+         m_emulationGl->createTrivialContext(shared, contextOut, surfOut);
+     }
++#endif
+ }
++#if GFXSTREAM_ENABLE_HOST_GLES
+ 
+ void FrameBuffer::Impl::createSharedTrivialContext(EGLContext* contextOut,
+                                                    EGLSurface* surfOut) NO_THREAD_SAFETY_ANALYSIS {
+@@ -5775,7 +5825,7 @@ EmulationGl& FrameBuffer::Impl::getEmulationGl() {
+     return *m_emulationGl;
+ }
+ 
+-gl::EmulationGl* FrameBuffer::Impl::getEmulationGlPtr() { return m_emulationGl.get(); }
++gl::EmulationGl* FrameBuffer::Impl::getEmulationGlRaw() { return getEmulationGlRaw(); }
+ 
+ VkEmulation& FrameBuffer::Impl::getEmulationVk() {
+     if (!m_emulationVk) {
+@@ -6612,7 +6662,7 @@ int32_t FrameBuffer::mapGpaToBufferHandle(uint32_t bufferHandle, uint64_t gpa, u
+ #if GFXSTREAM_ENABLE_HOST_GLES
+ 
+ gl::EmulationGl* FrameBuffer::getEmulationGl() {
+-    return mImpl ? mImpl->getEmulationGlPtr() : nullptr;
++    return mImpl ? mImpl->getEmulationGlRaw() : nullptr;
+ }
+ 
+ HandleType FrameBuffer::getEmulatedEglWindowSurfaceColorBufferHandle(HandleType p_surface) {
+@@ -6658,10 +6708,12 @@ EGLint FrameBuffer::chooseConfig(EGLint* attribs, EGLint* configs, EGLint config
+     return mImpl->chooseConfig(attribs, configs, configsSize);
+ }
+ 
++#endif
+ void FrameBuffer::getDeviceInfo(const char** vendor, const char** renderer,
+                                const char** version) const {
+     mImpl->getDeviceInfo(vendor, renderer, version);
+ }
++#if GFXSTREAM_ENABLE_HOST_GLES
+ 
+ HandleType FrameBuffer::createEmulatedEglContext(int p_config, HandleType p_share,
+                                                  GLESApi version) {
+@@ -6772,6 +6824,7 @@ void FrameBuffer::updateYUVTextures(uint32_t type, uint32_t* textures, void* pri
+     mImpl->updateYUVTextures(type, textures, privData, func);
+ }
+ 
++#endif
+ bool FrameBuffer::getVulkanEmulationDeviceInfo(char** device_name, char** driver_info,
+                                                uint32_t* driver_version, uint32_t* api_version,
+                                                uint32_t* vendor_id, uint32_t* device_id,
+@@ -6780,6 +6833,7 @@ bool FrameBuffer::getVulkanEmulationDeviceInfo(char** device_name, char** driver
+                                                api_version, vendor_id, device_id, device_type,
+                                                device_memory);
+ }
++#if GFXSTREAM_ENABLE_HOST_GLES
+ 
+ void FrameBuffer::swapTexturesAndUpdateColorBuffer(uint32_t colorBufferHandle, int x, int y,
+                                                    int width, int height, uint32_t format,
+diff --git a/host/frame_buffer.h b/host/frame_buffer.h
+index e66633b..78ff5a2 100644
+--- a/host/frame_buffer.h
++++ b/host/frame_buffer.h
+@@ -22,13 +22,12 @@
+ #include <memory>
+ #include <optional>
+ 
+-#if GFXSTREAM_ENABLE_HOST_GLES
+ #include <EGL/egl.h>
+-#include <GLES2/gl2.h>
++#include <GLES3/gl3.h>
+ #include <GLES2/gl2ext.h>
+-#else
+-#include "gles_compat.h"
+-#endif  // GFXSTREAM_ENABLE_HOST_GLES
++#ifndef GL_BGR10_A2_ANGLEX
++#define GL_BGR10_A2_ANGLEX 0x6AF9
++#endif
+ #include <vulkan/vulkan.h>
+ 
+ #include "buffer.h"
+diff --git a/host/gfxstream_backend.lds b/host/gfxstream_backend.lds
+index 47ee0c2..03c1dbd 100644
+--- a/host/gfxstream_backend.lds
++++ b/host/gfxstream_backend.lds
+@@ -17,6 +17,7 @@
+ {
+   global:
+     gfxstream_backend_*;
++    gfxstream_pc_*;
+     initLibrary;
+     stream_renderer_*;
+   local:
+diff --git a/host/meson.build b/host/meson.build
+index 574d4cb..34dba89 100644
+--- a/host/meson.build
++++ b/host/meson.build
+@@ -99,6 +99,12 @@ endif
+ inc_gl_server = include_directories('gl')
+ inc_gl_snapshot = include_directories('gl/glsnapshot')
+ inc_gl_openglesdispatch = include_directories('gl/OpenGLESDispatch/include')
++inc_gfxstream_backend += [
++  inc_gl_common,
++  inc_gl_openglesdispatch,
++  inc_gl_server,
++  inc_gl_snapshot,
++]
+ 
+ if use_gles
+   subdir('gl')
+@@ -164,6 +170,11 @@ if host_machine.system() == 'linux'
+     thread_dep,
+   ]
+   link_args_gfxstream_backend += ['-Wl,-lpthread,-lrt,-ldl']
++elif host_machine.system() == 'android'
++  deps_gfxstream_backend += [
++    thread_dep,
++  ]
++  link_args_gfxstream_backend += ['-llog', '-lnativewindow', '-landroid', '-ldl']
+ elif host_machine.system() == 'darwin'
+   deps_gfxstream_backend += [
+     thread_dep,
+diff --git a/host/native_window/include/gfxstream/host/native_sub_window.h b/host/native_window/include/gfxstream/host/native_sub_window.h
+index d7e4a37..282f730 100644
+--- a/host/native_window/include/gfxstream/host/native_sub_window.h
++++ b/host/native_window/include/gfxstream/host/native_sub_window.h
+@@ -20,16 +20,7 @@
+ 
+ #include "render-utils/render_api_platform_types.h"
+ 
+-#if GFXSTREAM_ENABLE_HOST_GLES
+ #include <EGL/egl.h>
+-#else
+-typedef unsigned int GLenum;
+-typedef int32_t EGLint;
+-// Must stay ABI-compatible with the real EGLNativeWindowType from
+-// <EGL/eglplatform.h>, which is pointer-sized on 64-bit platforms
+-// (e.g. `void*` on Apple); a 32-bit integer here truncates pointers.
+-typedef void* EGLNativeWindowType;
+-#endif
+ 
+ #ifdef __cplusplus
+ extern "C" {
+diff --git a/host/vulkan/meson.build b/host/vulkan/meson.build
+index 28553c8..8e2acd4 100644
+--- a/host/vulkan/meson.build
++++ b/host/vulkan/meson.build
+@@ -66,6 +66,8 @@ elif host_machine.system() == 'qnx'
+   vulkan_server_cpp_args += '-DVK_USE_PLATFORM_SCREEN_QNX'
+ elif host_machine.system() == 'linux'
+   vulkan_server_cpp_args += '-DVK_USE_PLATFORM_XCB_KHR'
++elif host_machine.system() == 'android'
++  vulkan_server_cpp_args += '-DVK_USE_PLATFORM_ANDROID_KHR'
+ endif
+ 
+ lib_vulkan_server = static_library(
+diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
+index e273022..40d6ebe 100644
+--- a/host/vulkan/vk_decoder_global_state.cpp
++++ b/host/vulkan/vk_decoder_global_state.cpp
+@@ -19,6 +19,7 @@
+ 
+ #ifdef __ANDROID__
+ #include <android/hardware_buffer.h>
++#include <poll.h>
+ #endif
+ 
+ #ifdef __APPLE__
+@@ -3373,6 +3374,34 @@ class VkDecoderGlobalState::Impl {
+ 
+ #if defined(__ANDROID__)
+         updatedDeviceExtensions.push_back("VK_ANDROID_external_memory_android_hardware_buffer");
++        {
++            bool hasSemFdExt = false;
++            for (const char* extName : updatedDeviceExtensions) {
++                if (extName && strcmp(extName, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) == 0) {
++                    hasSemFdExt = true;
++                    break;
++                }
++            }
++            if (!hasSemFdExt) {
++                uint32_t devExtCount = 0;
++                if (vk->vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &devExtCount,
++                                                             nullptr) == VK_SUCCESS &&
++                    devExtCount > 0) {
++                    std::vector<VkExtensionProperties> devExts(devExtCount);
++                    if (vk->vkEnumerateDeviceExtensionProperties(
++                            physicalDevice, nullptr, &devExtCount, devExts.data()) == VK_SUCCESS) {
++                        for (const auto& ext : devExts) {
++                            if (strcmp(ext.extensionName,
++                                       VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) == 0) {
++                                updatedDeviceExtensions.push_back(
++                                    VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
++                                break;
++                            }
++                        }
++                    }
++                }
++            }
++        }
+ #endif
+ 
+         const auto r2features = m_vkEmulation->getRobustness2Features();
+@@ -5067,8 +5096,21 @@ class VkDecoderGlobalState::Impl {
+         // Extract under mMutex, then destroy outside it: tearing down direct-mapped memory calls
+         // into VM / address-space ops which may take QEMU's VmLock (BQL).
+         InstanceObjects::DeviceObjects deviceObjects;
++#if defined(__ANDROID__)
++        std::vector<PcAhbTarget> ahbTargetsToDestroy;
++#endif
+         {
+             std::lock_guard<std::mutex> lock(mMutex);
++#if defined(__ANDROID__)
++            for (auto it = mPcAhbTargets.begin(); it != mPcAhbTargets.end();) {
++                if (it->first.first == device) {
++                    ahbTargetsToDestroy.push_back(it->second);
++                    it = mPcAhbTargets.erase(it);
++                } else {
++                    ++it;
++                }
++            }
++#endif
+             auto deviceInfoIt = mDeviceInfo.find(device);
+             if (deviceInfoIt == mDeviceInfo.end()) {
+                 GFXSTREAM_WARNING("Could not find device:%p to destroy", device);
+@@ -5078,6 +5120,15 @@ class VkDecoderGlobalState::Impl {
+             extractDeviceAndDependenciesLocked(device, deviceObjects);
+         }
+ 
++#if defined(__ANDROID__)
++        if (!ahbTargetsToDestroy.empty() && !deviceObjects.device.empty()) {
++            VulkanDispatch* devVk = dispatch_VkDevice(deviceObjects.device.mapped().boxed);
++            for (auto& t : ahbTargetsToDestroy) {
++                destroyPcAhbTarget(t, devVk);
++            }
++        }
++#endif
++
+         destroyDeviceObjects(deviceObjects);
+     }
+ 
+@@ -18792,6 +18843,456 @@ class VkDecoderGlobalState::Impl {
+ 
+     std::unordered_map<LinearImageCreateInfo, LinearImageProperties, LinearImageCreateInfo::Hash>
+         mLinearImageProperties GUARDED_BY(mMutex);
++
++#if defined(__ANDROID__)
++    struct PcAhbTarget {
++        VkDevice device = VK_NULL_HANDLE;
++        VkImage dstImg = VK_NULL_HANDLE;
++        VkDeviceMemory dstMem = VK_NULL_HANDLE;
++        VkCommandPool cmdPool = VK_NULL_HANDLE;
++        VkCommandBuffer cmd = VK_NULL_HANDLE;
++        VkFence fence = VK_NULL_HANDLE;
++        VkSemaphore syncSem = VK_NULL_HANDLE;
++        uint32_t width = 0;
++        uint32_t height = 0;
++        uint32_t queueFamilyIndex = 0;
++    };
++
++    std::map<std::pair<VkDevice, void*>, PcAhbTarget> mPcAhbTargets GUARDED_BY(mMutex);
++
++    static void destroyPcAhbTarget(PcAhbTarget& t, VulkanDispatch* vk) {
++        if (!vk || t.device == VK_NULL_HANDLE) return;
++        if (t.fence != VK_NULL_HANDLE) {
++            if (vk->vkWaitForFences) {
++                vk->vkWaitForFences(t.device, 1, &t.fence, VK_TRUE, 2000000000ULL);
++            }
++            if (vk->vkDestroyFence) vk->vkDestroyFence(t.device, t.fence, nullptr);
++            t.fence = VK_NULL_HANDLE;
++        }
++        if (t.syncSem != VK_NULL_HANDLE) {
++            if (vk->vkDestroySemaphore) vk->vkDestroySemaphore(t.device, t.syncSem, nullptr);
++            t.syncSem = VK_NULL_HANDLE;
++        }
++        if (t.cmdPool != VK_NULL_HANDLE) {
++            if (vk->vkDestroyCommandPool) vk->vkDestroyCommandPool(t.device, t.cmdPool, nullptr);
++            t.cmdPool = VK_NULL_HANDLE;
++            t.cmd = VK_NULL_HANDLE;
++        }
++        if (t.dstImg != VK_NULL_HANDLE) {
++            if (vk->vkDestroyImage) vk->vkDestroyImage(t.device, t.dstImg, nullptr);
++            t.dstImg = VK_NULL_HANDLE;
++        }
++        if (t.dstMem != VK_NULL_HANDLE) {
++            if (vk->vkFreeMemory) vk->vkFreeMemory(t.device, t.dstMem, nullptr);
++            t.dstMem = VK_NULL_HANDLE;
++        }
++    }
++
++   public:
++    int copyGuestImageToAhb(uint64_t guest_boxed_image, void* dst_ahb, uint32_t width,
++                            uint32_t height, int wait_release_fence_fd, int* out_acquire_fence_fd) {
++        if (out_acquire_fence_fd) *out_acquire_fence_fd = -1;
++        if (!guest_boxed_image || !dst_ahb || width == 0 || height == 0) {
++            return -1;
++        }
++
++        std::lock_guard<std::mutex> lock(mMutex);
++
++        VkImage srcImg = try_unbox_VkImage(
++            Boxed<VkImage>(reinterpret_cast<VkImage>(guest_boxed_image)));
++        if (srcImg == VK_NULL_HANDLE) {
++            GFXSTREAM_ERROR("copyGuestImageToAhb: invalid guest image handle 0x%llx",
++                            (unsigned long long)guest_boxed_image);
++            return -2;
++        }
++
++        auto imgIt = mImageInfo.find(srcImg);
++        if (imgIt == mImageInfo.end()) {
++            GFXSTREAM_ERROR("copyGuestImageToAhb: VkImage %p not tracked", srcImg);
++            return -3;
++        }
++        VkDevice dev = imgIt->second.device;
++
++        auto devIt = mDeviceInfo.find(dev);
++        if (devIt == mDeviceInfo.end()) {
++            GFXSTREAM_ERROR("copyGuestImageToAhb: VkDevice %p not tracked", dev);
++            return -4;
++        }
++        DeviceInfo& devInfo = devIt->second;
++        VkPhysicalDevice physDev = devInfo.physicalDevice;
++        VulkanDispatch* vk = dispatch_VkDevice(devInfo.boxed);
++        if (!vk) {
++            return -5;
++        }
++
++        VkQueue chosenQueue = VK_NULL_HANDLE;
++        uint32_t chosenQf = 0;
++        std::shared_ptr<std::mutex> queueMutex;
++        for (const auto& [qf, qvec] : devInfo.queues) {
++            for (VkQueue q : qvec) {
++                auto qIt = mQueueInfo.find(q);
++                if (qIt != mQueueInfo.end() && qIt->second.queueMutex) {
++                    chosenQueue = q;
++                    chosenQf = qIt->second.queueFamilyIndex;
++                    queueMutex = qIt->second.queueMutex;
++                    break;
++                }
++            }
++            if (chosenQueue != VK_NULL_HANDLE) break;
++        }
++        if (chosenQueue == VK_NULL_HANDLE || !queueMutex) {
++            GFXSTREAM_ERROR("copyGuestImageToAhb: no usable queue on VkDevice %p", dev);
++            return -6;
++        }
++
++        auto key = std::make_pair(dev, dst_ahb);
++        auto tIt = mPcAhbTargets.find(key);
++        if (tIt != mPcAhbTargets.end() &&
++            (tIt->second.width != width || tIt->second.height != height ||
++             tIt->second.queueFamilyIndex != chosenQf)) {
++            destroyPcAhbTarget(tIt->second, vk);
++            mPcAhbTargets.erase(tIt);
++            tIt = mPcAhbTargets.end();
++        }
++
++        if (tIt == mPcAhbTargets.end()) {
++            PFN_vkGetAndroidHardwareBufferPropertiesANDROID fnGetAhbProps =
++                vk->vkGetAndroidHardwareBufferPropertiesANDROID;
++            if (!fnGetAhbProps && vk->vkGetDeviceProcAddr) {
++                fnGetAhbProps = reinterpret_cast<PFN_vkGetAndroidHardwareBufferPropertiesANDROID>(
++                    vk->vkGetDeviceProcAddr(dev, "vkGetAndroidHardwareBufferPropertiesANDROID"));
++            }
++            if (!fnGetAhbProps) {
++                GFXSTREAM_ERROR("copyGuestImageToAhb: missing vkGetAndroidHardwareBufferPropertiesANDROID");
++                return -7;
++            }
++
++            VkAndroidHardwareBufferPropertiesANDROID ahbProps = {
++                .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
++                .pNext = nullptr,
++            };
++            VkResult vr = fnGetAhbProps(dev, static_cast<const AHardwareBuffer*>(dst_ahb), &ahbProps);
++            if (vr != VK_SUCCESS) {
++                GFXSTREAM_ERROR("copyGuestImageToAhb: getAhbProps failed %d", (int)vr);
++                return -8;
++            }
++
++            PcAhbTarget nt;
++            nt.device = dev;
++            nt.width = width;
++            nt.height = height;
++            nt.queueFamilyIndex = chosenQf;
++
++            VkExternalMemoryImageCreateInfo extImgInfo = {
++                .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++                .pNext = nullptr,
++                .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
++            };
++            VkImageCreateInfo imgCi = {
++                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++                .pNext = &extImgInfo,
++                .flags = 0,
++                .imageType = VK_IMAGE_TYPE_2D,
++                .format = VK_FORMAT_R8G8B8A8_UNORM,
++                .extent = {width, height, 1},
++                .mipLevels = 1,
++                .arrayLayers = 1,
++                .samples = VK_SAMPLE_COUNT_1_BIT,
++                .tiling = VK_IMAGE_TILING_OPTIMAL,
++                .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
++                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
++                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++                .queueFamilyIndexCount = 0,
++                .pQueueFamilyIndices = nullptr,
++                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++            };
++            vr = vk->vkCreateImage(dev, &imgCi, nullptr, &nt.dstImg);
++            if (vr != VK_SUCCESS) {
++                GFXSTREAM_ERROR("copyGuestImageToAhb: vkCreateImage failed %d", (int)vr);
++                return -9;
++            }
++
++            uint32_t memTypeIndex = UINT32_MAX;
++            VkPhysicalDeviceMemoryProperties memProps = {};
++            if (m_vk && m_vk->vkGetPhysicalDeviceMemoryProperties) {
++                m_vk->vkGetPhysicalDeviceMemoryProperties(physDev, &memProps);
++                for (uint32_t i = 0; i < memProps.memoryTypeCount; i++) {
++                    if ((ahbProps.memoryTypeBits & (1u << i)) &&
++                        (memProps.memoryTypes[i].propertyFlags &
++                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
++                        memTypeIndex = i;
++                        break;
++                    }
++                }
++            }
++            if (memTypeIndex == UINT32_MAX) {
++                for (uint32_t i = 0; i < 32; i++) {
++                    if (ahbProps.memoryTypeBits & (1u << i)) {
++                        memTypeIndex = i;
++                        break;
++                    }
++                }
++            }
++            if (memTypeIndex == UINT32_MAX) {
++                destroyPcAhbTarget(nt, vk);
++                return -10;
++            }
++
++            VkMemoryDedicatedAllocateInfo dedInfo = {
++                .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++                .pNext = nullptr,
++                .image = nt.dstImg,
++                .buffer = VK_NULL_HANDLE,
++            };
++            VkImportAndroidHardwareBufferInfoANDROID importInfo = {
++                .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
++                .pNext = &dedInfo,
++                .buffer = static_cast<AHardwareBuffer*>(dst_ahb),
++            };
++            VkMemoryAllocateInfo allocInfo = {
++                .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++                .pNext = &importInfo,
++                .allocationSize = ahbProps.allocationSize,
++                .memoryTypeIndex = memTypeIndex,
++            };
++            vr = vk->vkAllocateMemory(dev, &allocInfo, nullptr, &nt.dstMem);
++            if (vr != VK_SUCCESS) {
++                GFXSTREAM_ERROR("copyGuestImageToAhb: vkAllocateMemory failed %d", (int)vr);
++                destroyPcAhbTarget(nt, vk);
++                return -11;
++            }
++
++            vr = vk->vkBindImageMemory(dev, nt.dstImg, nt.dstMem, 0);
++            if (vr != VK_SUCCESS) {
++                GFXSTREAM_ERROR("copyGuestImageToAhb: vkBindImageMemory failed %d", (int)vr);
++                destroyPcAhbTarget(nt, vk);
++                return -12;
++            }
++
++            VkCommandPoolCreateInfo poolCi = {
++                .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++                .pNext = nullptr,
++                .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
++                .queueFamilyIndex = chosenQf,
++            };
++            vr = vk->vkCreateCommandPool(dev, &poolCi, nullptr, &nt.cmdPool);
++            if (vr != VK_SUCCESS) {
++                destroyPcAhbTarget(nt, vk);
++                return -13;
++            }
++
++            VkCommandBufferAllocateInfo cmdAi = {
++                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++                .pNext = nullptr,
++                .commandPool = nt.cmdPool,
++                .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++                .commandBufferCount = 1,
++            };
++            vr = vk->vkAllocateCommandBuffers(dev, &cmdAi, &nt.cmd);
++            if (vr != VK_SUCCESS) {
++                destroyPcAhbTarget(nt, vk);
++                return -14;
++            }
++
++            VkFenceCreateInfo fenceCi = {
++                .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
++                .pNext = nullptr,
++                .flags = VK_FENCE_CREATE_SIGNALED_BIT,
++            };
++            vr = vk->vkCreateFence(dev, &fenceCi, nullptr, &nt.fence);
++            if (vr != VK_SUCCESS) {
++                destroyPcAhbTarget(nt, vk);
++                return -15;
++            }
++
++            PFN_vkGetSemaphoreFdKHR fnGetSemFd = vk->vkGetSemaphoreFdKHR;
++            if (!fnGetSemFd && vk->vkGetDeviceProcAddr) {
++                fnGetSemFd = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(
++                    vk->vkGetDeviceProcAddr(dev, "vkGetSemaphoreFdKHR"));
++            }
++            if (fnGetSemFd) {
++                VkExportSemaphoreCreateInfo expSemCi = {
++                    .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
++                    .pNext = nullptr,
++                    .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
++                };
++                VkSemaphoreCreateInfo semCi = {
++                    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
++                    .pNext = &expSemCi,
++                    .flags = 0,
++                };
++                if (vk->vkCreateSemaphore(dev, &semCi, nullptr, &nt.syncSem) != VK_SUCCESS) {
++                    nt.syncSem = VK_NULL_HANDLE;
++                }
++            }
++
++            tIt = mPcAhbTargets.emplace(key, nt).first;
++        }
++
++        PcAhbTarget& target = tIt->second;
++
++        VkResult vr = vk->vkWaitForFences(dev, 1, &target.fence, VK_TRUE, 2000000000ULL);
++        if (vr != VK_SUCCESS) {
++            GFXSTREAM_ERROR("copyGuestImageToAhb: wait fence failed %d", (int)vr);
++            return -16;
++        }
++        vr = vk->vkResetFences(dev, 1, &target.fence);
++        if (vr != VK_SUCCESS) {
++            return -17;
++        }
++
++        if (wait_release_fence_fd >= 0) {
++            struct pollfd pfd = { .fd = wait_release_fence_fd, .events = POLLIN, .revents = 0 };
++            (void)poll(&pfd, 1, 50);
++        }
++
++        vr = vk->vkResetCommandBuffer(target.cmd, 0);
++        if (vr != VK_SUCCESS) {
++            return -18;
++        }
++
++        VkCommandBufferBeginInfo beginInfo = {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++            .pNext = nullptr,
++            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++            .pInheritanceInfo = nullptr,
++        };
++        vr = vk->vkBeginCommandBuffer(target.cmd, &beginInfo);
++        if (vr != VK_SUCCESS) {
++            return -19;
++        }
++
++        VkImageSubresourceRange colorRange = {
++            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++            .baseMipLevel = 0,
++            .levelCount = 1,
++            .baseArrayLayer = 0,
++            .layerCount = 1,
++        };
++
++        VkImageMemoryBarrier preBarriers[2] = {};
++        preBarriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
++        preBarriers[0].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
++        preBarriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++        preBarriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++        preBarriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++        preBarriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++        preBarriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++        preBarriers[0].image = srcImg;
++        preBarriers[0].subresourceRange = colorRange;
++
++        preBarriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
++        preBarriers[1].srcAccessMask = 0;
++        preBarriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++        preBarriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++        preBarriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++        preBarriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++        preBarriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++        preBarriers[1].image = target.dstImg;
++        preBarriers[1].subresourceRange = colorRange;
++
++        vk->vkCmdPipelineBarrier(target.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2,
++                                 preBarriers);
++
++        VkImageCopy region = {};
++        region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++        region.srcSubresource.layerCount = 1;
++        region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++        region.dstSubresource.layerCount = 1;
++        region.extent = {width, height, 1};
++
++        vk->vkCmdCopyImage(target.cmd, srcImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.dstImg,
++                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
++
++        VkImageMemoryBarrier postBarrier = {};
++        postBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
++        postBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++        postBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
++        postBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++        postBarrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
++        postBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++        postBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++        postBarrier.image = target.dstImg;
++        postBarrier.subresourceRange = colorRange;
++
++        vk->vkCmdPipelineBarrier(target.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                                 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr,
++                                 1, &postBarrier);
++
++        vr = vk->vkEndCommandBuffer(target.cmd);
++        if (vr != VK_SUCCESS) {
++            return -20;
++        }
++
++        VkSubmitInfo submitInfo = {
++            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++            .pNext = nullptr,
++            .waitSemaphoreCount = 0,
++            .pWaitSemaphores = nullptr,
++            .pWaitDstStageMask = nullptr,
++            .commandBufferCount = 1,
++            .pCommandBuffers = &target.cmd,
++            .signalSemaphoreCount = target.syncSem != VK_NULL_HANDLE ? 1u : 0u,
++            .pSignalSemaphores = target.syncSem != VK_NULL_HANDLE ? &target.syncSem : nullptr,
++        };
++
++        {
++            std::lock_guard<std::mutex> qlock(*queueMutex);
++            vr = vk->vkQueueSubmit(chosenQueue, 1, &submitInfo, target.fence);
++        }
++        if (vr != VK_SUCCESS) {
++            GFXSTREAM_ERROR("copyGuestImageToAhb: vkQueueSubmit failed %d", (int)vr);
++            return -21;
++        }
++
++        int exportedFd = -1;
++        PFN_vkGetSemaphoreFdKHR fnGetSemFd = vk->vkGetSemaphoreFdKHR;
++        if (!fnGetSemFd && vk->vkGetDeviceProcAddr) {
++            fnGetSemFd = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(
++                vk->vkGetDeviceProcAddr(dev, "vkGetSemaphoreFdKHR"));
++        }
++        if (target.syncSem != VK_NULL_HANDLE && fnGetSemFd) {
++            VkSemaphoreGetFdInfoKHR getFdInfo = {
++                .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
++                .pNext = nullptr,
++                .semaphore = target.syncSem,
++                .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
++            };
++            if (fnGetSemFd(dev, &getFdInfo, &exportedFd) != VK_SUCCESS) {
++                exportedFd = -1;
++            }
++        }
++        if (exportedFd < 0) {
++            vk->vkWaitForFences(dev, 1, &target.fence, VK_TRUE, 2000000000ULL);
++        }
++        if (out_acquire_fence_fd) {
++            *out_acquire_fence_fd = exportedFd;
++        } else if (exportedFd >= 0) {
++            close(exportedFd);
++        }
++        return 0;
++    }
++
++    void releaseAhbCache(void* dst_ahb) {
++        if (!dst_ahb) return;
++        std::lock_guard<std::mutex> lock(mMutex);
++        for (auto it = mPcAhbTargets.begin(); it != mPcAhbTargets.end();) {
++            if (it->first.second == dst_ahb) {
++                VulkanDispatch* vk = nullptr;
++                auto dIt = mDeviceInfo.find(it->first.first);
++                if (dIt != mDeviceInfo.end()) {
++                    vk = dispatch_VkDevice(dIt->second.boxed);
++                }
++                destroyPcAhbTarget(it->second, vk);
++                it = mPcAhbTargets.erase(it);
++            } else {
++                ++it;
++            }
++        }
++    }
++   private:
++#endif
+ };
+ 
+ VkDecoderGlobalState::VkDecoderGlobalState(VkEmulation* emulation)
+@@ -20674,6 +21175,18 @@ void VkDecoderGlobalState::deviceMemoryTransform_fromhost(
+ 
+ VkDecoderSnapshot* VkDecoderGlobalState::snapshot() { return mImpl->snapshot(); }
+ 
++#if defined(__ANDROID__)
++int VkDecoderGlobalState::copyGuestImageToAhb(uint64_t guest_boxed_image, void* dst_ahb,
++                                              uint32_t width, uint32_t height,
++                                              int wait_release_fence_fd,
++                                              int* out_acquire_fence_fd) {
++    return mImpl->copyGuestImageToAhb(guest_boxed_image, dst_ahb, width, height,
++                                      wait_release_fence_fd, out_acquire_fence_fd);
++}
++
++void VkDecoderGlobalState::releaseAhbCache(void* dst_ahb) { mImpl->releaseAhbCache(dst_ahb); }
++#endif
++
+ #define DEFINE_TRANSFORMED_TYPE_IMPL(type)                                                        \
+     void VkDecoderGlobalState::transformImpl_##type##_tohost(const type* val, uint32_t count) {   \
+         mImpl->transformImpl_##type##_tohost(val, count);                                         \
+@@ -20687,3 +21200,21 @@ LIST_TRANSFORMED_TYPES(DEFINE_TRANSFORMED_TYPE_IMPL)
+ }  // namespace vk
+ }  // namespace host
+ }  // namespace gfxstream
++
++#if defined(__ANDROID__)
++extern "C" __attribute__((visibility("default"))) int gfxstream_pc_copy_guest_image_to_ahb(
++    uint64_t guest_boxed_image, void* dst_ahb, uint32_t width, uint32_t height,
++    int wait_release_fence_fd, int* out_acquire_fence_fd) {
++    auto* state = gfxstream::host::vk::VkDecoderGlobalState::tryGet();
++    if (!state) return -100;
++    return state->copyGuestImageToAhb(guest_boxed_image, dst_ahb, width, height,
++                                      wait_release_fence_fd, out_acquire_fence_fd);
++}
++
++extern "C" __attribute__((visibility("default"))) void gfxstream_pc_release_ahb_cache(
++    void* dst_ahb) {
++    auto* state = gfxstream::host::vk::VkDecoderGlobalState::tryGet();
++    if (!state) return;
++    state->releaseAhbCache(dst_ahb);
++}
++#endif
+diff --git a/host/vulkan/vk_decoder_global_state.h b/host/vulkan/vk_decoder_global_state.h
+index df8d229..6432619 100644
+--- a/host/vulkan/vk_decoder_global_state.h
++++ b/host/vulkan/vk_decoder_global_state.h
+@@ -1166,6 +1166,12 @@ class VkDecoderGlobalState {
+     // Snapshot access
+     VkDecoderSnapshot* snapshot();
+ 
++#if defined(__ANDROID__)
++    int copyGuestImageToAhb(uint64_t guest_boxed_image, void* dst_ahb, uint32_t width,
++                            uint32_t height, int wait_release_fence_fd, int* out_acquire_fence_fd);
++    void releaseAhbCache(void* dst_ahb);
++#endif
++
+     // get a generic handle, this handle
+     // currently is used to represent some
+     // action related api call, such as
+diff --git a/meson.build b/meson.build
+index 366d284..ee31ce0 100644
+--- a/meson.build
++++ b/meson.build
+@@ -90,6 +90,12 @@ elif host_machine.system() == 'linux'
+   gfxstream_host_args += '-DGFXSTREAM_UNSTABLE_VULKAN_EXTERNAL_SYNC=1'
+   gfxstream_host_args += '-DGFXSTREAM_UNSTABLE_VULKAN_BLOB_COLOR_BUFFER=1'
+   gfxstream_host_args += '-DHAVE_MEMFD_CREATE=1'
++elif host_machine.system() == 'android'
++  thread_dep = dependency('threads')
++  gfxstream_host_args += '-DVK_USE_PLATFORM_ANDROID_KHR'
++  gfxstream_host_args += '-DGFXSTREAM_UNSTABLE_VULKAN_EXTERNAL_SYNC=1'
++  gfxstream_host_args += '-DGFXSTREAM_UNSTABLE_VULKAN_BLOB_COLOR_BUFFER=1'
++  gfxstream_host_args += '-DHAVE_MEMFD_CREATE=1'
+ else
+   thread_dep = dependency('threads')
+ endif
