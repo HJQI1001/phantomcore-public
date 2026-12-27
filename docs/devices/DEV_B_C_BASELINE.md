@@ -1,9 +1,20 @@
 # DEV-B / DEV-C 双机只读基线（W0）
 
-> 状态：**DEV-C 已完成只读采集；DEV-B 待 owner 确认荣耀 Magic7 Pro 就绪后采集，诚实记为 `BLOCKED`**
+> 状态：**DEV-C 与 DEV-B 均已完成只读采集**（DEV-B 经 owner 提供配对码完成无线调试配对）
 > 基线时间：2026-12-27（UTC+8）
 > 上游基线：`wts112/phantomcore-public` `main` `f42e05b00faca3c65752640d5b09850a810d392a`
 > 采集方式：仅只读 ADB 命令（`getprop` / `uname` / `getconf` / `dumpsys` / `cmd gpu vkjson` / `pm list features`），未安装 APK、未改动设备状态、未使用 Root。
+
+---
+
+## 0. 重要偏差（先看这里）
+
+| 计划书假设 | 实机核实 | 结论 |
+| :--- | :--- | :--- |
+| DEV-B 为 16KB 页 | `getconf PAGE_SIZE = 4096`，内核 `...-4k`，`ro.boot.hardware.cpu.pagesize=4096` | **DEV-B 当前运行时是 4KB 页**，不是 16KB；但 `ro.product.cpu.pagesize.max=16384`、`ro.product.build.no_bionic_page_size_macro=true`，属于 16KB 能力内核（16KB-capable）。W1 的 16KB GSI / `AT_PAGESZ == 16384` 校验需先确认真机 16KB 启动路径是否可行，再定验收口径 |
+| DEV-B SDK 预期 34+ | SDK 37（Android 17，MagicOS 11.0.0.110） | 符合预期 |
+| DEV-B GPU 预期 Adreno 830 | `Adreno (TM) 830`，GLES 3.2，Vulkan 1.3.0（186 扩展，含 `VK_KHR_dynamic_rendering`） | 符合预期 |
+| DEV-B 高刷预期 120Hz | `120 / 90 / 60 / 30 Hz` 四档 | 符合预期；`185Hz` 超限钳制（`AC-303`）需真机实测 |
 
 ---
 
@@ -11,23 +22,23 @@
 
 | 项 | DEV-C（OPPO R11） | DEV-B（荣耀 Magic7 Pro） |
 | :--- | :--- | :--- |
-| 在线方式 | USB 调试，长期在线 | 无线调试（无限调试），需 owner 就绪 |
-| 采集状态 | **已完成** | **BLOCKED**（设备当前不在 `adb devices` 中） |
-| `ro.product.model` | `OPPO R11` | — |
-| `ro.product.device` | `R11` | — |
-| Android 版本 | `17` | — |
-| SDK | `37` | — |
-| 内核 | `Linux localhost 4.19.325-cip137-perf #1 SMP PREEMPT Tue Dec 17 23:36:49 UTC 2022 aarch64 Toybox` | — |
-| 页大小（`getconf PAGE_SIZE`） | `4096` | — |
-| SoC | `sdm660`（骁龙 660） | — |
-| GPU Renderer | `Qualcomm, Adreno (TM) 512, OpenGL ES 3.2 V@0502.0` | — |
-| Vulkan 设备版本 | `1.1.0`（`vulkanVersion=4198400`） | — |
-| ABI | `arm64-v8a`（abilist：`arm64-v8a,armeabi-v7a,armeabi`） | — |
-| SELinux | `Enforcing` | — |
-| 屏幕 / 密度 | `1080 x 1920` / `480 dpi` | — |
-| 刷新率档位 | `60 / 30 / 20 Hz`（仅 `60` 一个物理模式，最高 60Hz） | — |
-| 内存 | `MemTotal 5757416 kB`（约 5.5 GiB） | — |
-| 系统标识 | `ro.build.display.id=CP2A.260605.016`，`ro.build.date=Mon Dec 7 16:15:49 UTC 2026` | — |
+| 在线方式 | USB 调试，长期在线 | 无线调试（`adb pair` 配对后 `adb connect`） |
+| 采集状态 | **已完成** | **已完成** |
+| `ro.product.model` | `OPPO R11` | `PTP-AN10` |
+| `ro.product.device` | `R11` | `HNPTP` |
+| Android 版本 | `17` | `17` |
+| SDK | `37` | `37` |
+| 内核 | `Linux localhost 4.19.325-cip137-perf #1 SMP PREEMPT Tue Dec 17 23:36:49 UTC 2022 aarch64 Toybox` | `Linux localhost 6.6.118-android15-8-g554929766a0d-abogki544555896-4k #1 SMP PREEMPT Mon Aug 10 13:00:09 UTC 2026 aarch64 Toybox` |
+| 页大小（`getconf PAGE_SIZE`） | `4096` | `4096`（`ro.product.cpu.pagesize.max=16384`，见 §0） |
+| SoC | `sdm660`（骁龙 660） | `sun`（骁龙 8 Elite） |
+| GPU Renderer | `Qualcomm, Adreno (TM) 512, OpenGL ES 3.2 V@0502.0` | `Qualcomm, Adreno (TM) 830, OpenGL ES 3.2 V@0800.80` |
+| Vulkan 设备版本 | `1.1.0`（`vulkanVersion=4198400`） | `1.3.0`（`vulkanVersion=4206592`） |
+| ABI | `arm64-v8a`（abilist：`arm64-v8a,armeabi-v7a,armeabi`） | `arm64-v8a` |
+| SELinux | `Enforcing` | `Enforcing` |
+| 屏幕 / 密度 | `1080 x 1920` / `480 dpi` | `1280 x 2800` / `560 dpi` |
+| 刷新率档位 | `60 / 30 / 20 Hz`（仅 `60` 一个物理模式，最高 60Hz） | `120 / 90 / 60 / 30 Hz` |
+| 内存 | `MemTotal 5757416 kB`（约 5.5 GiB） | `MemTotal 15604716 kB`（约 14.9 GiB） |
+| 系统标识 | `ro.build.display.id=CP2A.260605.016`，`ro.build.date=Mon Dec 7 16:15:49 UTC 2026` | `PTP-AN10 11.0.0.110(SP5C00E110R205P1)`，`ro.build.date=Sat Oct 10 14:48:49 CST 2026` |
 
 > 备注（如实记录）：`ro.build.fingerprint` 为 `OPPO/R11/R11:9/PKQ1.190414.001/1588166940:user/release-keys`（沿用 OPPO 出厂 Android 9 指纹），而 `ro.build.version.release=17`、`sdk=37`、`display.id=CP2A.260605.016` 为 PixelOS 17 的自定义 ROM 属性。两者不一致属该 ROM 的正常表现，能力判定以 SDK / 运行时探针为准，不以 fingerprint 为准。
 > 采集输出已剔除设备序列号（`adb devices` 输出未入库）。
@@ -136,15 +147,15 @@ VK_KHR_swapchain_maintenance1, VK_KHR_variable_pointers, VK_QCOM_render_pass_sha
 
 ## 3. 基线核对结论（对照计划书 B §3 W0）
 
-| 核对项 | 要求 | DEV-C 实测 | 判定 |
-| :--- | :--- | :--- | :--- |
-| `sdk >= 34` | 是 | `37` | **PASS** |
-| `PAGE_SIZE` | `16384`（DEV-B）/ `4096`（DEV-C） | `4096` | **PASS**（符合 DEV-C 预期） |
-| GPU Renderer | 记录 | `Adreno (TM) 512` | 已记录 |
-| Vulkan 版本与扩展 | 记录 | `1.1.0`，62 扩展，**无** `VK_KHR_dynamic_rendering` / `VK_KHR_synchronization2`，有 AHB / sync_fd | 已记录；与 `adreno5xx_legacy_vk_fallback` 规则相符 |
-| 刷新率档位 | 记录 | `60 / 30 / 20 Hz`，仅 1 个物理模式（60Hz 上限） | 已记录；符合 W2 的 `AC-303` 60Hz 上限钳制预期 |
-| `arm64-v8a` ABI | 支持 | 支持 | **PASS** |
-| QA APK `AC-301` 能力探针 | 环境就绪时采集 `host_caps.json` / `display_pace.json` | **未执行**（本轮为纯只读命令，未构建/安装 APK） | `BLOCKED`（待工具链核对完成后另行采集） |
+| 核对项 | 要求 | DEV-C 实测 | DEV-B 实测 | 判定 |
+| :--- | :--- | :--- | :--- | :--- |
+| `sdk >= 34` | 是 | `37` | `37` | **PASS / PASS** |
+| `PAGE_SIZE` | `4096`（DEV-C）/ `16384`（DEV-B 预期） | `4096` | `4096`（max `16384`） | DEV-C **PASS**；DEV-B **偏差**（见 §0，需 W1 确认 16KB 启动路径） |
+| GPU Renderer | 记录 | `Adreno (TM) 512` | `Adreno (TM) 830` | 已记录 |
+| Vulkan 版本与扩展 | 记录 | `1.1.0`，62 扩展，**无** `VK_KHR_dynamic_rendering` / `synchronization2`，有 AHB / sync_fd | `1.3.0`，186 扩展，**有** `VK_KHR_dynamic_rendering` / `synchronization2` / AHB / sync_fd | 已记录；DEV-C 与 `adreno5xx_legacy_vk_fallback` 规则相符，DEV-B 满足 Vulkan 零拷贝前提 |
+| 刷新率档位 | 记录 | `60 / 30 / 20 Hz`（最高 60Hz） | `120 / 90 / 60 / 30 Hz` | 已记录；DEV-C 符合 `AC-303` 60Hz 上限预期，DEV-B 需测 120Hz 与 `185Hz` 钳制 |
+| `arm64-v8a` ABI | 支持 | 支持 | 支持 | **PASS / PASS** |
+| QA APK `AC-301` 能力探针 | 环境就绪时采集 `host_caps.json` / `display_pace.json` | **未执行**（本轮为纯只读命令，未构建/安装 APK） | **未执行**（同上） | `BLOCKED`（待工具链核对完成后另行采集） |
 
 ---
 
@@ -155,21 +166,88 @@ VK_KHR_swapchain_maintenance1, VK_KHR_variable_pointers, VK_QCOM_render_pass_sha
 | `adreno5xx_legacy_vk_fallback` | `match_gl_renderer_regex = (?i)Adreno.*(506\|508\|509\|510\|512)` | **命中**（`Adreno (TM) 512`） | 动作 `FORCE_GLES_TRANSLATE`；与 Vulkan 缺少 `VK_KHR_dynamic_rendering` 的实测事实一致，W2 需在真机确认实际生效 |
 | `hisilicon_k51043_direct_panic` | `match_kernel_prefix=5.10.43` + `match_soc_regex=(?i)kirin9000s` | 不命中 | 内核 `4.19.325`、SoC `sdm660` |
 
+DEV-B（`Adreno (TM) 830`，内核 `6.6.118`）预期**不命中**上述两条规则，W1 实测确认后如有新怪癖再按 `rule_id` 追加。
+
 > 本轮未修改 `profiles/device-quirks.json`：规则已存在且预期命中，是否需要追加新规则待 W2 真机实测（`AC-207` / `AC-303` / `AC-304`）后按 `rule_id` 追加，避免无实测依据的新增条目。
 
 ---
 
-## 5. DEV-B（荣耀 Magic7 Pro）采集清单（`BLOCKED`，待 owner 就绪）
+## 5. DEV-B（荣耀 Magic7 Pro）只读基线
 
-| 项 | 状态 | 说明 |
+### 5.1 7 条只读命令原始关键输出
+
+```text
+$ adb shell getprop ro.product.model
+PTP-AN10
+
+$ adb shell getprop ro.build.version.release
+17
+
+$ adb shell getprop ro.build.version.sdk
+37
+
+$ adb shell uname -a
+Linux localhost 6.6.118-android15-8-g554929766a0d-abogki544555896-4k #1 SMP PREEMPT Mon Aug 10 13:00:09 UTC 2026 aarch64 Toybox
+
+$ adb shell getconf PAGE_SIZE
+4096
+
+$ adb shell "dumpsys SurfaceFlinger | head -n 40"
+Build configuration: [sf PRESENT_TIME_OFFSET=0 FORCE_HWC_FOR_RBG_TO_YUV=1 MAX_VIRT_DISPLAY_DIM=4096 RUNNING_WITHOUT_SYNC_FRAMEWORK=0 NUM_FRAMEBUFFER_SURFACE_BUFFERS=3]
+Display 4630946974975440531 (HWC display 0): port=147 pnpId=QCM screenPartStatus=UNSUPPORTED displayName=""
+Device supports wide color: 1
+ColorMode::NATIVE (0) / SRGB (7) / DISPLAY_P3 (9) / Current: DISPLAY_P3 (9)
+Sync configuration: [using: EGL_ANDROID_native_fence_sync EGL_KHR_wait_sync]
+（截断：HDR 事件列表较长，以设备实时输出为准）
+
+$ adb shell "pm list features | grep -E 'vulkan|opengles'"
+feature:android.hardware.opengles.aep
+feature:android.hardware.vulkan.compute
+feature:android.hardware.vulkan.level=1
+feature:android.hardware.vulkan.version=4206592
+feature:android.software.opengles.deqp.level=132645633
+feature:android.software.vulkan.deqp.level=132645633
+```
+
+### 5.2 补充只读探测
+
+```text
+$ adb shell getprop ro.board.platform        -> sun
+$ adb shell getprop ro.hardware.egl          -> adreno
+$ adb shell getprop ro.hardware.vulkan       -> adreno
+$ adb shell getprop ro.opengles.version      -> 196610   （OpenGL ES 3.2）
+$ adb shell getprop ro.product.cpu.pagesize.max -> 16384
+$ adb shell getprop ro.boot.hardware.cpu.pagesize -> 4096
+$ adb shell getprop ro.product.build.no_bionic_page_size_macro -> true
+$ adb shell dumpsys SurfaceFlinger | grep -E 'GLES:' ->
+  GLES: Qualcomm, Adreno (TM) 830, OpenGL ES 3.2 V@0800.80 (GIT@7853d15211, I1594d2c915, 1783590945) (Date:07/09/26)
+$ adb shell dumpsys gpu | grep -iE 'vulkanVersion|glesVersion' ->
+  vulkanVersion = 4206592
+  glesVersion = 196610
+$ adb shell cmd gpu vkjson | grep -E 'deviceName|apiVersion|driverVersion' ->
+  deviceName      : Adreno (TM) 830
+  apiVersion      : 1.3.0（device，4206876）
+  driverVersion   : 2150760528
+$ adb shell dumpsys display | grep -oE 'supportedRefreshRates \[[^]]*\]' ->
+  supportedRefreshRates [120.00001, 90.0, 60.000004, 30.000002]
+$ adb shell wm size        -> Physical size: 1280x2800
+$ adb shell wm density     -> Physical density: 560
+$ adb shell getenforce     -> Enforcing
+$ adb shell getprop ro.product.cpu.abilist -> arm64-v8a
+$ adb shell cat /proc/meminfo | head -3 -> MemTotal: 15604716 kB / MemFree: 223264 kB / MemAvailable: 4718520 kB
+```
+
+### 5.3 Vulkan 扩展判定（`cmd gpu vkjson`，共 186 项）
+
+| 扩展 | 是否存在 | 影响 |
 | :--- | :--- | :--- |
-| 设备在线 | **BLOCKED** | 当前 `adb devices` 无该设备（无线调试，需 owner 提前准备） |
-| 7 条只读命令 | 待采集 | 同上 |
-| `PAGE_SIZE` 是否 `16384` | 待核实 | 计划书标注「待实机只读核实」 |
-| Adreno 830 Vulkan 扩展 | 待采集 | 重点 `VK_KHR_dynamic_rendering` / AHB / sync_fd |
-| 刷新率档位 | 待采集 | 重点高刷上限与 `185Hz` 超限钳制 |
-
-> 采集命令与 DEV-C 完全相同（7 条只读命令 + §2.1 补充探测），输出同样剔除序列号后回填本节。
+| `VK_KHR_dynamic_rendering` | **有** | gfxstream Vulkan 零拷贝默认路径的硬件前提满足（W1 `M2-2` 需真机实测帧率/稳定性） |
+| `VK_KHR_synchronization2` | **有** | 现代 Vulkan 同步路径可用 |
+| `VK_ANDROID_external_memory_android_hardware_buffer`（AHB） | **有** | 零拷贝 AHB 导入可用 |
+| `VK_KHR_external_memory_fd` / `VK_KHR_external_semaphore_fd` / `VK_KHR_external_fence_fd` | **有** | sync_fd 跨进程同步可用 |
+| `VK_EXT_queue_family_foreign` | **有** | 外部队列族导入可用 |
+| `VK_KHR_sampler_ycbcr_conversion` | **有** | YUV 采样转换可用 |
+| `VK_EXT_swapchain_maintenance1` / `VK_KHR_present_id` / `VK_KHR_shared_presentable_image` | **有** | 呈现相关扩展齐全 |
 
 ---
 
@@ -185,3 +263,5 @@ adb shell getconf PAGE_SIZE
 adb shell "dumpsys SurfaceFlinger | head -n 40"
 adb shell "pm list features | grep -E 'vulkan|opengles'"
 ```
+
+> DEV-B 经无线调试采集：先 `adb pair <配对地址:配对端口> <6 位配对码>`，再 `adb connect <连接地址:连接端口>`，多设备并存时用 `adb -s <连接地址:连接端口> shell ...` 指定目标；配对地址与序列号不入库。
