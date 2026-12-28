@@ -27,6 +27,12 @@
         <activity
             android:name=".ksu.KsuConsoleActivity"
             android:exported="false" />
+        <activity
+            android:name=".fusion.FusionAppActivity"
+            android:documentLaunchMode="intoExisting"
+            android:exported="false"
+            android:keepScreenOn="true"
+            android:maxRecents="8" />
         <service
             android:name=".GuestService"
             android:exported="false"

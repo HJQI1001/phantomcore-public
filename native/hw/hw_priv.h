@@ -7,6 +7,13 @@
 #include "pc/pc_hw.h"
 
 #define PC_INPUT_QUEUE_CAP 1024u
+#define PC_IME_QUEUE_CAP   32u
+
+typedef struct pc_ime_q_item {
+    uint32_t seq;
+    uint32_t len;
+    uint8_t  data[sizeof(pc_ime_event_t) + PC_IME_MAX_TEXT_BYTES];
+} pc_ime_q_item_t;
 
 typedef struct pc_hw_codec_entry {
     char hw_name[64];
@@ -49,6 +56,16 @@ typedef struct pc_hw_server {
     uint32_t input_q_count;
     uint64_t input_forwarded;
     uint64_t input_overflow;
+
+    /* 宿主中文输入法有界 FIFO 队列（M4-2a，PC_CH_IME=5，不落盘明文） */
+    pthread_mutex_t ime_lock;
+    int ime_sub_fd;
+    pc_ime_q_item_t ime_q[PC_IME_QUEUE_CAP];
+    uint32_t ime_q_head;
+    uint32_t ime_q_tail;
+    uint32_t ime_q_count;
+    uint64_t ime_forwarded;
+    uint64_t ime_overflow;
 } pc_hw_server_t;
 
 uint64_t hw_mono_ns(void);
@@ -71,5 +88,8 @@ void hw_sensor_handle_conn(pc_hw_server_t *srv, int conn_fd,
 void hw_input_handle_conn(pc_hw_server_t *srv, int conn_fd,
                           const pc_hw_hdr_t *first_h, const uint8_t *first_buf,
                           int *first_fds, uint32_t first_nfds);
+void hw_ime_handle_conn(pc_hw_server_t *srv, int conn_fd,
+                        const pc_hw_hdr_t *first_h, const uint8_t *first_buf,
+                        int *first_fds, uint32_t first_nfds);
 
 #endif

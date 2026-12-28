@@ -1,7 +1,11 @@
 package io.github.shtouq.phantomcore
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import io.github.shtouq.phantomcore.fusion.FusionAppActivity
+import io.github.shtouq.phantomcore.fusion.FusionSessionStore
+import io.github.shtouq.phantomcore.fusion.FusionShortcutManager
 import io.github.shtouq.phantomcore.ksu.ModuleInstaller
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,13 +32,209 @@ object QaActionHook {
         return if (f.canonicalPath.startsWith(root)) f else null
     }
 
-    fun handleIntent(app: Context, srcIntent: Intent?, worker: Executor) {
+    fun handleIntent(app: Context, srcIntent: Intent?, worker: Executor, activity: Activity? = null) {
         if (srcIntent == null) return
         handleModuleAction(app, srcIntent, worker)
         handleRecoveryAction(app, srcIntent, worker)
         handlePhoneInjAction(app, srcIntent, worker)
         handleCloneAction(app, srcIntent, worker)
         handleDiagAction(app, srcIntent, worker)
+        handleFusionAction(app, srcIntent, worker, activity)
+        handleImeAction(app, srcIntent, worker)
+    }
+
+    private fun handleImeAction(app: Context, srcIntent: Intent, worker: Executor) {
+        val action = srcIntent.getStringExtra("pc.ime.action") ?: return
+        worker.execute {
+            val outObj = JSONObject().put("action", action)
+            try {
+                when (action) {
+                    "send_sequence" -> {
+                        val view = io.github.shtouq.phantomcore.bridge.GuestImeBridgeView(app).apply {
+                            sessionId = 1
+                        }
+                        val ic = view.onCreateInputConnection(android.view.inputmethod.EditorInfo())
+                        val codes = JSONArray()
+                        val r0 = ic.setComposingText("nihao", 1); codes.put(view.lastStatusCode)
+                        val r1 = ic.commitText("你好世界😀", 1); codes.put(view.lastStatusCode)
+                        val r2 = ic.deleteSurroundingText(1, 0); codes.put(view.lastStatusCode)
+                        val r3 = ic.setSelection(2, 4); codes.put(view.lastStatusCode)
+                        val r4 = ic.performEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEND); codes.put(view.lastStatusCode)
+                        val allOk = r0 && r1 && r2 && r3 && r4
+                        // 仅写入布尔与数字错误码，绝不落盘输入明文
+                        outObj.put("ok", allOk)
+                            .put("count", 5)
+                            .put("statusCodes", codes)
+                    }
+                    "send_negatives" -> {
+                        val oversize = ByteArray(io.github.shtouq.phantomcore.bridge.GuestImeBridgeView.MAX_TEXT_BYTES + 1) { 0x41 }
+                        val badUtf8 = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+                        val nulBytes = byteArrayOf('a'.code.toByte(), 'b'.code.toByte(), 0x00, 'c'.code.toByte(), 'd'.code.toByte())
+                        val rcOver = io.github.shtouq.phantomcore.bridge.GuestImeBridgeView.sendRawEvent(
+                            app, 1, io.github.shtouq.phantomcore.bridge.GuestImeBridgeView.OP_COMMIT, 0, 0, 0, oversize
+                        )
+                        val rcUtf8 = io.github.shtouq.phantomcore.bridge.GuestImeBridgeView.sendRawEvent(
+                            app, 1, io.github.shtouq.phantomcore.bridge.GuestImeBridgeView.OP_COMMIT, 0, 0, 0, badUtf8
+                        )
+                        val rcNul = io.github.shtouq.phantomcore.bridge.GuestImeBridgeView.sendRawEvent(
+                            app, 1, io.github.shtouq.phantomcore.bridge.GuestImeBridgeView.OP_COMMIT, 0, 0, 0, nulBytes
+                        )
+                        val allRejected = (rcOver < 0 && rcUtf8 < 0 && rcNul < 0)
+                        outObj.put("ok", allRejected)
+                            .put("allRejected", allRejected)
+                            .put("rcOversize", rcOver)
+                            .put("rcBadUtf8", rcUtf8)
+                            .put("rcNulByte", rcNul)
+                    }
+                    "close" -> {
+                        io.github.shtouq.phantomcore.bridge.GuestImeBridgeView.closeConnection()
+                        outObj.put("ok", true)
+                    }
+                    else -> outObj.put("ok", false).put("err", "unknown_ime_action")
+                }
+            } catch (t: Throwable) {
+                outObj.put("ok", false).put("err", t.message ?: t.javaClass.simpleName)
+            }
+            writeDiagJson(app, "ime_action.json", outObj)
+        }
+    }
+
+    private fun startForegroundActivity(app: Context, activity: Activity?, intent: Intent) {
+        if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+            activity.runOnUiThread {
+                try { activity.startActivity(intent) } catch (_: Throwable) {}
+            }
+        } else {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            app.startActivity(intent)
+        }
+    }
+
+    private fun handleFusionAction(app: Context, srcIntent: Intent, worker: Executor, activity: Activity?) {
+        val action = srcIntent.getStringExtra("pc.fusion.action") ?: return
+        val sessionId = srcIntent.getIntExtra("pc.fusion.session_id", 0)
+            .takeIf { it > 0 }
+            ?: srcIntent.getStringExtra("pc.fusion.session_id")?.toIntOrNull()
+            ?: 0
+        val vuid = srcIntent.getIntExtra("pc.fusion.vuid", 0)
+            .takeIf { it > 0 }
+            ?: srcIntent.getStringExtra("pc.fusion.vuid")?.toIntOrNull()
+            ?: 10001
+        val flags = srcIntent.getIntExtra("pc.fusion.flags", -1)
+            .takeIf { it >= 0 }
+            ?: srcIntent.getStringExtra("pc.fusion.flags")?.toIntOrNull()
+            ?: 0
+        val label = srcIntent.getStringExtra("pc.fusion.label") ?: "融合会话"
+        val stealth = srcIntent.getBooleanExtra("pc.fusion.stealth", false) ||
+            srcIntent.getStringExtra("pc.fusion.stealth") == "true"
+
+        worker.execute {
+            val outObj = JSONObject().put("action", action)
+            try {
+                when (action) {
+                    "create_and_launch" -> {
+                        val before = FusionSessionStore.list(app).sessions.map { it.sessionId }.toSet()
+                        val created = FusionSessionStore.create(app, vuid, 0, flags, label)
+                        val newSession = created.sessions.firstOrNull { it.sessionId !in before }
+                        if (!created.ok || newSession == null) {
+                            outObj.put("ok", false).put("err", created.error)
+                        } else {
+                            val launch = FusionAppActivity.createLaunchIntent(activity ?: app, newSession.sessionId)
+                            startForegroundActivity(app, activity, launch)
+                            outObj.put("ok", true)
+                                .put("sessionId", newSession.sessionId)
+                                .put("label", newSession.label)
+                                .put("reportedDisplayId", newSession.reportedDisplayId)
+                                .put("launchData", launch.dataString ?: "")
+                        }
+                    }
+                    "launch" -> {
+                        val s = FusionSessionStore.getSession(app, sessionId)
+                        if (s == null) {
+                            outObj.put("ok", false).put("err", "session_not_found")
+                        } else {
+                            val launch = FusionAppActivity.createLaunchIntent(activity ?: app, s.sessionId)
+                            startForegroundActivity(app, activity, launch)
+                            outObj.put("ok", true)
+                                .put("sessionId", s.sessionId)
+                                .put("launchData", launch.dataString ?: "")
+                        }
+                    }
+                    "set_stealth" -> {
+                        val s = FusionSessionStore.getSession(app, sessionId)
+                        if (s == null) {
+                            outObj.put("ok", false).put("err", "session_not_found")
+                        } else {
+                            val nextFlags = if (stealth) {
+                                s.flags or FusionSessionStore.FLAG_STEALTH_BG
+                            } else {
+                                s.flags and FusionSessionStore.FLAG_STEALTH_BG.inv()
+                            }
+                            val upd = FusionSessionStore.update(app, sessionId, flags = nextFlags)
+                            val applied = FusionAppActivity.applyExcludeFromRecentsForTask(app, s.hostTaskId, stealth)
+                            outObj.put("ok", upd.ok && applied)
+                                .put("sessionId", sessionId)
+                                .put("taskId", s.hostTaskId)
+                                .put("stealth", stealth)
+                                .put("applied", applied)
+                                .put("tasks", FusionAppActivity.inspectAppTasksJson(app))
+                        }
+                    }
+                    "pin_shortcut" -> {
+                        val s = FusionSessionStore.getSession(app, sessionId)
+                        if (s == null) {
+                            outObj.put("ok", false).put("err", "session_not_found")
+                        } else {
+                            val r = FusionShortcutManager.requestPinShortcut(app, s)
+                            outObj.put("ok", true)
+                                .put("supported", r.supported)
+                                .put("requested", r.requested)
+                                .put("status", r.status)
+                                .put("shortcutId", r.shortcutId)
+                                .put("intentAction", r.intentAction)
+                                .put("intentData", r.intentData)
+                                .put("extraKeys", JSONArray(r.extraKeys))
+                                .put("dynamicCount", r.dynamicCount)
+                                .put("pinnedCount", r.pinnedCount)
+                        }
+                    }
+                    "launch_via_shortcut" -> {
+                        val si = FusionShortcutManager.buildShortcutIntent(app, sessionId)
+                        val extraKeys = si.extras?.keySet()?.sorted() ?: emptyList()
+                        val targetClass = si.component?.className ?: ""
+                        val safe = targetClass.endsWith(".MainActivity") &&
+                            extraKeys == listOf(FusionShortcutManager.EXTRA_SHORTCUT_SESSION_ID)
+                        if (!safe) {
+                            outObj.put("ok", false).put("err", "unsafe_shortcut_intent")
+                        } else {
+                            startForegroundActivity(app, activity, si)
+                            outObj.put("ok", true)
+                                .put("sessionId", sessionId)
+                                .put("targetClass", targetClass)
+                                .put("intentAction", si.action ?: "")
+                                .put("intentData", si.dataString ?: "")
+                                .put("extraKeys", JSONArray(extraKeys))
+                        }
+                    }
+                    "inspect_tasks" -> {
+                        val snap = FusionSessionStore.list(app)
+                        outObj.put("ok", true)
+                            .put("tasks", FusionAppActivity.inspectAppTasksJson(app))
+                            .put("registry", JSONObject(snap.rawJson.ifEmpty { "{}" }))
+                    }
+                    "clear_all" -> {
+                        val removed = FusionAppActivity.finishAllFusionTasks(app)
+                        val cleared = FusionSessionStore.clear(app)
+                        FusionShortcutManager.clearDynamicShortcuts(app)
+                        outObj.put("ok", cleared.ok).put("removedTasks", removed)
+                    }
+                    else -> outObj.put("ok", false).put("err", "unknown_fusion_action")
+                }
+            } catch (t: Throwable) {
+                outObj.put("ok", false).put("err", t.message ?: t.javaClass.simpleName)
+            }
+            writeDiagJson(app, "fusion_action.json", outObj)
+        }
     }
 
     private fun handleModuleAction(app: Context, srcIntent: Intent, worker: Executor) {

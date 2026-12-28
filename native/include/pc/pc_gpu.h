@@ -21,7 +21,8 @@ enum pc_gpu_msg {
     PC_GPU_FRAME_DONE = 5,
     PC_GPU_ERROR      = 6,
     PC_GPU_VK_PRESENT = 7,
-    PC_GPU_SET_PACE   = 8
+    PC_GPU_SET_PACE   = 8,
+    PC_GPU_SET_SINK   = 9
 };
 
 /* GLES 3.0 最小指令子集（白名单） */
@@ -46,7 +47,18 @@ enum pc_gpu_out_msg {
     PC_OUT_HELLO   = 1,
     PC_OUT_FRAME   = 2,
     PC_OUT_RELEASE = 3,
-    PC_OUT_PACE    = 4
+    PC_OUT_PACE    = 4,
+    PC_OUT_SINK    = 5
+};
+
+/* 离屏渲染槽（OffscreenSink）模式与后台节流范围（M4-0a，PHASE4_ARCH.md §4.1） */
+#define PC_GPU_SINK_MIN_BG_HZ     1u
+#define PC_GPU_SINK_DEFAULT_BG_HZ 1u
+#define PC_GPU_SINK_MAX_BG_HZ     5u
+
+enum pc_gpu_sink_mode {
+    PC_SINK_DISPLAY   = 0, /* 正常上屏至宿主 SurfaceView */
+    PC_SINK_OFFSCREEN = 1  /* 离屏槽排空模式（Surface 销毁或退后台） */
 };
 
 /* 高刷呈现节拍范围（M3-0c，PHASE3_ARCH.md §4.3） */
@@ -126,6 +138,14 @@ typedef struct pc_gpu_pace {
     uint64_t interval_ns; /* 1000000000ULL / clamped_hz */
 } pc_gpu_pace_t;
 
+/* 离屏渲染槽切换消息负载（M4-0a，PHASE4_ARCH.md §4.1） */
+typedef struct pc_gpu_sink {
+    uint32_t mode;       /* enum pc_gpu_sink_mode */
+    uint32_t max_bg_hz;  /* 后台节流上限（默认 1Hz，范围 1..5Hz） */
+    uint32_t session_id; /* 融合会话 ID，0 表示默认主会话 */
+    uint32_t flags;      /* 保留位，须为 0 */
+} pc_gpu_sink_t;
+
 _Static_assert(sizeof(pc_gpu_hdr_t) == 24, "pc_gpu_hdr_t abi");
 _Static_assert(sizeof(pc_gpu_cmd_t) == 20, "pc_gpu_cmd_t abi");
 _Static_assert(sizeof(pc_gpu_frame_t) == 32, "pc_gpu_frame_t abi");
@@ -134,6 +154,38 @@ _Static_assert(sizeof(pc_gpu_out_frame_t) == 48, "pc_gpu_out_frame_t abi");
 _Static_assert(sizeof(pc_gpu_out_release_t) == 16, "pc_gpu_out_release_t abi");
 _Static_assert(sizeof(pc_gpu_vk_present_t) == 40, "pc_gpu_vk_present_t abi");
 _Static_assert(sizeof(pc_gpu_pace_t) == 16, "pc_gpu_pace_t abi");
+_Static_assert(sizeof(pc_gpu_sink_t) == 16, "pc_gpu_sink_t abi");
+
+/* 规范化离屏槽参数（将后台节流率钳制在 1..5Hz） */
+static inline pc_gpu_sink_t pc_gpu_normalize_sink(uint32_t mode, uint32_t max_bg_hz, uint32_t session_id) {
+    pc_gpu_sink_t s;
+    s.mode = (mode == (uint32_t)PC_SINK_OFFSCREEN) ? (uint32_t)PC_SINK_OFFSCREEN : (uint32_t)PC_SINK_DISPLAY;
+    if (max_bg_hz < PC_GPU_SINK_MIN_BG_HZ) max_bg_hz = PC_GPU_SINK_DEFAULT_BG_HZ;
+    if (max_bg_hz > PC_GPU_SINK_MAX_BG_HZ) max_bg_hz = PC_GPU_SINK_MAX_BG_HZ;
+    s.max_bg_hz = max_bg_hz;
+    s.session_id = session_id;
+    s.flags = 0u;
+    return s;
+}
+
+/* 严格校验离屏槽消息字段边界 */
+static inline int pc_gpu_validate_sink(const pc_gpu_sink_t *s) {
+    if (!s) return -1;
+    if (s->mode > (uint32_t)PC_SINK_OFFSCREEN) return -2;
+    if (s->flags != 0u) return -3;
+    if (s->max_bg_hz > PC_GPU_SINK_MAX_BG_HZ) return -4;
+    if (s->mode == (uint32_t)PC_SINK_OFFSCREEN && s->max_bg_hz < PC_GPU_SINK_MIN_BG_HZ) return -5;
+    return 0;
+}
+
+/* 返回后台离屏槽节流间隔（纳秒）；前台 DISPLAY 模式返回 0 */
+static inline uint64_t pc_gpu_sink_bg_interval_ns(const pc_gpu_sink_t *s) {
+    if (!s || s->mode != (uint32_t)PC_SINK_OFFSCREEN) return 0ull;
+    uint32_t hz = s->max_bg_hz;
+    if (hz < PC_GPU_SINK_MIN_BG_HZ) hz = PC_GPU_SINK_DEFAULT_BG_HZ;
+    if (hz > PC_GPU_SINK_MAX_BG_HZ) hz = PC_GPU_SINK_MAX_BG_HZ;
+    return 1000000000ull / (uint64_t)hz;
+}
 
 /* 按宿主物理刷新率上限与怪癖标志钳制目标帧率，禁止虚报超限档位 */
 static inline pc_gpu_pace_t pc_gpu_clamp_pace(uint32_t target_hz,

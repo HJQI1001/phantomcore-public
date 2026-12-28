@@ -83,3 +83,15 @@ target_include_directories(crash_diag_test PRIVATE ${PC_INC})
 # M3-2b 事务级 Recovery v3 状态机、保留策略与路径校验单测（可移植 C17）
 add_executable(recovery_test recovery_test.c)
 target_include_directories(recovery_test PRIVATE ${PC_INC})
+
+# M4-0b 生命周期冻结 ABI、豁免表、/proc/stat 解析与策略单测（可移植 C17）
+add_executable(lifecycle_test lifecycle_test.c)
+target_include_directories(lifecycle_test PRIVATE ${PC_INC})
+
+# M4-1a 融合会话注册表 ABI、CRUD、越界负例与单前台租约单测（可移植 C17）
+add_executable(fusion_test fusion_test.c)
+target_include_directories(fusion_test PRIVATE ${PC_INC})
+
+# M4-2a 中文输入法桥接协议 ABI、UTF-8 校验与边界负例单测（可移植 C17）
+add_executable(ime_test ime_test.c)
+target_include_directories(ime_test PRIVATE ${PC_INC})

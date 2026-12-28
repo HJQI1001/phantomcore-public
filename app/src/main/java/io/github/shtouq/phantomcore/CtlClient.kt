@@ -19,6 +19,9 @@ object CtlClient {
     const val CMD_OVL_RELOAD = 12
     const val CMD_RESETPROP = 13
     const val CMD_VMOUNT = 14
+    const val CMD_APP_FREEZE = 15
+    const val CMD_APP_LIFECYCLE = 16
+    const val CMD_FUSION_SESSION = 17
 
     @Volatile
     var loaded = false

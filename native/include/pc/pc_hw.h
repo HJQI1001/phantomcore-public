@@ -9,9 +9,9 @@
 #define PC_HW_MAGIC            0x57484350u /* "PCHW" */
 #define PC_HW_VERSION          1u
 #define PC_HW_MAX_FDS          4u
-#define PC_HW_MAX_MSG          4096u       /* PC_ALLOW: 控制消息上限，与页大小无关 */
+#define PC_HW_MAX_MSG          4608u       /* PC_ALLOW: 控制消息上限（含 IME 头与 4096 B 文本），与页大小无关 */
 #define PC_RING_MAGIC          0x474E5250u /* "PRNG" */
-#define PC_HW_MAX_CONNS        8u
+#define PC_HW_MAX_CONNS        16u
 #define PC_HW_MAX_INFLIGHT_FDS 8u
 
 #define PC_CODEC_FLAG_FORCE_SW 1u          /* 测试开关：强制走宿主软解 */
@@ -19,13 +19,17 @@
 #define PC_CODEC_BUF_EOS       2u          /* 流结束标志 */
 #define PC_INPUT_ROLE_SUBSCRIBER 1u        /* 触控订阅端（Guest） */
 #define PC_INPUT_ROLE_SOURCE     2u        /* 触控事件源（宿主主进程） */
+#define PC_IME_ROLE_SUBSCRIBER   1u        /* IME 订阅端（Guest） */
+#define PC_IME_ROLE_SOURCE       2u        /* IME 事件源（宿主主进程） */
+#define PC_IME_MAX_TEXT_BYTES    4096u     /* PC_ALLOW: IME 单次提交文本上限，与页大小无关 */
 
 /* 通道枚举 */
 enum pc_hw_channel {
     PC_CH_CODEC  = 1,
     PC_CH_AUDIO  = 2,
     PC_CH_SENSOR = 3,
-    PC_CH_INPUT  = 4
+    PC_CH_INPUT  = 4,
+    PC_CH_IME    = 5
 };
 
 /* 消息类型枚举 */
@@ -51,7 +55,10 @@ enum pc_hw_type {
 
     PC_SENSOR_KICK       = 48,
 
-    PC_INPUT_EVENT       = 64
+    PC_INPUT_EVENT       = 64,
+
+    PC_IME_EVENT         = 80,
+    PC_IME_ACK           = 81
 };
 
 /* 错误码枚举 */
@@ -314,6 +321,102 @@ static inline uint32_t pc_ring_read(pc_ring_t *r, const uint8_t *base, void *dst
     }
     atomic_store_explicit(&r->tail, tail + bytes, memory_order_release);
     return bytes;
+}
+
+/* M4-2a：宿主中文输入法桥接协议（PC_CH_IME = 5，架构 4.4 节） */
+enum pc_ime_op {
+    PC_IME_OP_COMPOSING = 1, /* 拼音/候选组合态文本 */
+    PC_IME_OP_COMMIT    = 2, /* 确认提交文本（UTF-8 中文/Emoji） */
+    PC_IME_OP_DELETE    = 3, /* 退格/选区删除 */
+    PC_IME_OP_SELECTION = 4, /* 光标与选区变更 */
+    PC_IME_OP_ACTION    = 5  /* 回车/搜索/发送等编辑器动作 */
+};
+
+typedef struct pc_ime_open {
+    uint32_t role;     /* PC_IME_ROLE_SUBSCRIBER 或 PC_IME_ROLE_SOURCE */
+    uint32_t reserved; /* 保留位，须为 0 */
+} pc_ime_open_t;
+
+typedef struct pc_ime_event {
+    uint32_t session_id;
+    uint16_t op;        /* enum pc_ime_op */
+    uint16_t flags;     /* 保留位，须为 0 */
+    int32_t  sel_start; /* 光标或选区起点（DELETE 时为 beforeLength） */
+    int32_t  sel_end;   /* 光标或选区终点（DELETE 时为 afterLength） */
+    uint32_t text_len;  /* 紧随头部之后的 UTF-8 字节长度（<= PC_IME_MAX_TEXT_BYTES） */
+    uint32_t action_id; /* EditorInfo IME_ACTION_* */
+} pc_ime_event_t;
+
+typedef struct pc_ime_ack {
+    uint32_t session_id;
+    uint16_t op;
+    uint16_t accepted; /* 1=已接受校验通过，0=已拒收 */
+    int32_t  err_code; /* enum pc_hw_status */
+    uint32_t reserved;
+} pc_ime_ack_t;
+
+_Static_assert(sizeof(pc_ime_open_t) == 8, "pc_ime_open_t abi");
+_Static_assert(sizeof(pc_ime_event_t) == 24, "pc_ime_event_t abi");
+_Static_assert(sizeof(pc_ime_ack_t) == 16, "pc_ime_ack_t abi");
+
+/* 严格校验 RFC 3629 UTF-8 字节序列：拒绝 NUL(0x00)、过长编码、代理项、超 U+10FFFF 与截断 */
+static inline int pc_ime_validate_utf8(const uint8_t *data, uint32_t len) {
+    if (len > PC_IME_MAX_TEXT_BYTES) return PC_HW_E_SIZE;
+    if (len == 0u) return PC_HW_OK;
+    if (!data) return PC_HW_E_PROTO;
+    uint32_t i = 0u;
+    while (i < len) {
+        uint8_t c0 = data[i];
+        if (c0 == 0x00u) return PC_HW_E_PROTO; /* 禁内嵌 NUL 字节 */
+        if (c0 < 0x80u) {
+            i += 1u;
+        } else if (c0 >= 0xC2u && c0 <= 0xDFu) {
+            if (i + 2u > len) return PC_HW_E_PROTO;
+            if ((data[i + 1u] & 0xC0u) != 0x80u) return PC_HW_E_PROTO;
+            i += 2u;
+        } else if (c0 >= 0xE0u && c0 <= 0xEFu) {
+            if (i + 3u > len) return PC_HW_E_PROTO;
+            uint8_t c1 = data[i + 1u];
+            uint8_t c2 = data[i + 2u];
+            if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u) return PC_HW_E_PROTO;
+            if (c0 == 0xE0u && c1 < 0xA0u) return PC_HW_E_PROTO;
+            if (c0 == 0xEDu && c1 >= 0xA0u) return PC_HW_E_PROTO;
+            i += 3u;
+        } else if (c0 >= 0xF0u && c0 <= 0xF4u) {
+            if (i + 4u > len) return PC_HW_E_PROTO;
+            uint8_t c1 = data[i + 1u];
+            uint8_t c2 = data[i + 2u];
+            uint8_t c3 = data[i + 3u];
+            if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u || (c3 & 0xC0u) != 0x80u) return PC_HW_E_PROTO;
+            if (c0 == 0xF0u && c1 < 0x90u) return PC_HW_E_PROTO;
+            if (c0 == 0xF4u && c1 >= 0x90u) return PC_HW_E_PROTO;
+            i += 4u;
+        } else {
+            return PC_HW_E_PROTO;
+        }
+    }
+    return PC_HW_OK;
+}
+
+/* 校验单条 IME 事件头与紧随 UTF-8 文本负载 */
+static inline int pc_ime_validate_event(const pc_ime_event_t *ev, const uint8_t *text, uint32_t payload_len) {
+    if (!ev) return PC_HW_E_PROTO;
+    if (ev->flags != 0u) return PC_HW_E_PROTO;
+    if (ev->op < (uint16_t)PC_IME_OP_COMPOSING || ev->op > (uint16_t)PC_IME_OP_ACTION) return PC_HW_E_UNSUPPORTED;
+    if (ev->text_len > PC_IME_MAX_TEXT_BYTES) return PC_HW_E_SIZE;
+    if (payload_len != (uint32_t)sizeof(*ev) + ev->text_len) return PC_HW_E_SIZE;
+    if (ev->op == (uint16_t)PC_IME_OP_DELETE ||
+        ev->op == (uint16_t)PC_IME_OP_SELECTION ||
+        ev->op == (uint16_t)PC_IME_OP_ACTION) {
+        if (ev->text_len != 0u) return PC_HW_E_PROTO;
+    }
+    if (ev->op == (uint16_t)PC_IME_OP_DELETE || ev->op == (uint16_t)PC_IME_OP_SELECTION) {
+        if (ev->sel_start < 0 || ev->sel_end < 0) return PC_HW_E_PROTO;
+    }
+    if (ev->text_len > 0u) {
+        return pc_ime_validate_utf8(text, ev->text_len);
+    }
+    return PC_HW_OK;
 }
 
 #endif

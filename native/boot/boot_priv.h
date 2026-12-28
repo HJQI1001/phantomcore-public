@@ -57,4 +57,14 @@ int boot_start_guest(void);
 void boot_stop_guest(void);
 void boot_write_pids(void);
 uint64_t boot_now_ms(void);
+/* M4-0b：按应用隐身真后台与空闲 SIGSTOP/SIGCONT 控制 */
+void boot_lifecycle_init(void);
+void boot_lifecycle_tick(void);
+uint32_t boot_lifecycle_sweep_resume(void);
+int boot_lifecycle_cmd_freeze(const char *buf, uint32_t n, char *resp, size_t cap, size_t *out_len);
+int boot_lifecycle_cmd_lifecycle(const char *buf, uint32_t n, char *resp, size_t cap, size_t *out_len);
+/* M4-1a：融合模式会话注册表与虚拟 displayId=0 契约 */
+void boot_fusion_init(void);
+void boot_fusion_sync_props(void);
+int boot_fusion_cmd(const char *buf, uint32_t n, char *resp, size_t cap, size_t *out_len);
 #endif

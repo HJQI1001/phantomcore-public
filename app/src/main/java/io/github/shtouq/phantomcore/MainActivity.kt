@@ -68,6 +68,10 @@ class MainActivity : Activity() {
                 startActivity(Intent(this@MainActivity, io.github.shtouq.phantomcore.ksu.KsuConsoleActivity::class.java))
             }
         })
+        buttons.addView(Button(this).apply {
+            text = "Fusion"
+            setOnClickListener { openDefaultFusionSession() }
+        })
         root.addView(buttons, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         surfaceView = GuestSurfaceView(this)
@@ -99,7 +103,9 @@ class MainActivity : Activity() {
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyPaceExtra(intent)
-        QaActionHook.handleIntent(applicationContext, intent, rootfsWorker)
+        if (!handleShortcutIntent(intent)) {
+            QaActionHook.handleIntent(applicationContext, intent, rootfsWorker, this)
+        }
         PpkDetector.addListener(ppkListener)
         refreshBanner() // 开机后重判
         if (intent?.getBooleanExtra("autostart", false) == true) startGuest(intent)
@@ -108,8 +114,66 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         applyPaceExtra(intent)
-        QaActionHook.handleIntent(applicationContext, intent, rootfsWorker)
+        if (!handleShortcutIntent(intent)) {
+            QaActionHook.handleIntent(applicationContext, intent, rootfsWorker, this)
+        }
         if (intent?.getBooleanExtra("autostart", false) == true) startGuest(intent)
+    }
+
+    /** 处理受控桌面快捷方式分发：仅接受单一整型会话 ID，内部转跳独立多任务卡片 */
+    private fun handleShortcutIntent(srcIntent: Intent?): Boolean {
+        if (srcIntent == null) return false
+        if (srcIntent.action != io.github.shtouq.phantomcore.fusion.FusionShortcutManager.ACTION_LAUNCH_SHORTCUT) {
+            return false
+        }
+        val key = io.github.shtouq.phantomcore.fusion.FusionShortcutManager.EXTRA_SHORTCUT_SESSION_ID
+        val keys = srcIntent.extras?.keySet() ?: return true
+        if (!keys.all { it == key }) {
+            append("shortcut rejected: unexpected extras")
+            return true
+        }
+        val sid = srcIntent.getIntExtra(key, 0)
+        if (sid !in 1..io.github.shtouq.phantomcore.fusion.FusionSessionStore.MAX_SESSIONS) {
+            append("shortcut rejected: invalid session")
+            return true
+        }
+        val app = applicationContext
+        rootfsWorker.execute {
+            val session = io.github.shtouq.phantomcore.fusion.FusionSessionStore.getSession(app, sid)
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (session == null) {
+                    append("shortcut session #$sid not found")
+                } else {
+                    startActivity(io.github.shtouq.phantomcore.fusion.FusionAppActivity.createLaunchIntent(this, sid))
+                }
+            }
+        }
+        return true
+    }
+
+    /** 从主界面打开或创建默认融合会话 #1 */
+    private fun openDefaultFusionSession() {
+        val app = applicationContext
+        rootfsWorker.execute {
+            val existing = io.github.shtouq.phantomcore.fusion.FusionSessionStore.getSession(app, 1)
+            val sid = if (existing != null) {
+                existing.sessionId
+            } else {
+                val created = io.github.shtouq.phantomcore.fusion.FusionSessionStore.create(
+                    app, 10001, 0, 0, "融合会话1"
+                )
+                if (created.ok) created.sessions.firstOrNull()?.sessionId ?: 0 else 0
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (sid in 1..io.github.shtouq.phantomcore.fusion.FusionSessionStore.MAX_SESSIONS) {
+                    startActivity(io.github.shtouq.phantomcore.fusion.FusionAppActivity.createLaunchIntent(this, sid))
+                } else {
+                    append("fusion session unavailable (start guest first)")
+                }
+            }
+        }
     }
 
     /** 仅 debuggable 包接受 pc.pace.hz 目标档位参数（如 30/60/90/120/144/185） */
@@ -122,9 +186,33 @@ class MainActivity : Activity() {
         if (hz > 0) surfaceView.setTargetPaceHz(hz)
     }
 
+    override fun onStart() {
+        super.onStart()
+        notifyLifecycle(inBackground = false)
+    }
+
     override fun onResume() {
         super.onResume()
+        surfaceView.acquireDisplayLease()
         refreshBanner()
+    }
+
+    override fun onStop() {
+        surfaceView.yieldDisplayLease()
+        if (!io.github.shtouq.phantomcore.fusion.FusionAppActivity.hasStartedFusionUi()) {
+            notifyLifecycle(inBackground = true)
+        }
+        super.onStop()
+    }
+
+    /** 非阻塞同步宿主前后台状态到监督进程，触发恢复唤醒或后台空闲冻结策略 */
+    private fun notifyLifecycle(inBackground: Boolean) {
+        if (!GuestService.isRunning()) return
+        val files = filesDir.absolutePath
+        val payload = if (inBackground) "bg=1" else "bg=0"
+        Thread {
+            try { CtlClient.call(files, CtlClient.CMD_APP_LIFECYCLE, payload) } catch (_: Throwable) {}
+        }.start()
     }
 
     private val ppkListener: (PpkDetector.Result) -> Unit = { r ->

@@ -658,6 +658,26 @@ void boot_ctl_client_read(int fd) {
     case PC_CTL_VMOUNT:
         handle_vmount(fd, buf, (uint32_t)n);
         break;
+    case PC_CTL_APP_FREEZE: {
+        size_t m = 0;
+        int rc = boot_lifecycle_cmd_freeze(buf, (uint32_t)n, resp, sizeof resp, &m);
+        pc_ctl_send(fd, h.cmd, rc, resp, (uint32_t)m, 0, 0);
+        break;
+    }
+    case PC_CTL_APP_LIFECYCLE: {
+        static char lc_json[16384]; /* 应答上限小于 JNI 端 64KB 接收缓冲 */
+        size_t m = 0;
+        int rc = boot_lifecycle_cmd_lifecycle(buf, (uint32_t)n, lc_json, sizeof lc_json, &m);
+        pc_ctl_send(fd, h.cmd, rc, lc_json, (uint32_t)m, 0, 0);
+        break;
+    }
+    case PC_CTL_FUSION_SESSION: {
+        static char fus_json[16384]; /* 应答上限小于 JNI 端 64KB 接收缓冲 */
+        size_t m = 0;
+        int rc = boot_fusion_cmd(buf, (uint32_t)n, fus_json, sizeof fus_json, &m);
+        pc_ctl_send(fd, h.cmd, rc, fus_json, (uint32_t)m, 0, 0);
+        break;
+    }
     default:
         pc_ctl_send(fd, h.cmd, -22, 0, 0, 0, 0);
     }

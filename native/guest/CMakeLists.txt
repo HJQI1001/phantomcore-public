@@ -1,5 +1,5 @@
 # PhantomCore: Guest 程序（NDK bionic 构建，部署到 rootfs 的 /data/local/tmp）
-set(PC_GUEST_PROGRAMS guest_init pc_gfxdemo pc_testservice pc_bindertest t_exec t_syscall t_vpid pc_soak pc_codecd pc_codectest pc_audiotest pc_sensortest pc_inputtest pc_overlay_test pc_ksu_test pc_resetprop pc_vmount pc_zygisk_harness pc_meta_test)
+set(PC_GUEST_PROGRAMS guest_init pc_gfxdemo pc_testservice pc_bindertest t_exec t_syscall t_vpid pc_soak pc_codecd pc_codectest pc_audiotest pc_sensortest pc_inputtest pc_overlay_test pc_ksu_test pc_resetprop pc_vmount pc_zygisk_harness pc_meta_test pc_sink_test pc_freeze_test pc_fusion_test pc_ime_test)
 
 foreach(p ${PC_GUEST_PROGRAMS})
   if(p STREQUAL "pc_gfxdemo")

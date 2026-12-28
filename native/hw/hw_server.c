@@ -237,6 +237,9 @@ static void *conn_worker(void *p) {
         case PC_CH_INPUT:
             hw_input_handle_conn(srv, fd, &h, buf, rx_fds, rx_nfds);
             goto done;
+        case PC_CH_IME:
+            hw_ime_handle_conn(srv, fd, &h, buf, rx_fds, rx_nfds);
+            goto done;
         default:
             for (uint32_t i = 0; i < rx_nfds; i++) if (rx_fds[i] >= 0) close(rx_fds[i]);
             atomic_fetch_add(&srv->total_errors, 1);
@@ -362,7 +365,9 @@ Java_io_github_shtouq_phantomcore_HwBridgeService_nativeStart(
     if (!s) return JNI_FALSE;
     pthread_mutex_init(&s->lock, NULL);
     pthread_mutex_init(&s->input_lock, NULL);
+    pthread_mutex_init(&s->ime_lock, NULL);
     s->input_sub_fd = -1;
+    s->ime_sub_fd = -1;
     s->listen_fd = -1;
     s->wake_fd[0] = -1;
     s->wake_fd[1] = -1;
@@ -457,6 +462,7 @@ Java_io_github_shtouq_phantomcore_HwBridgeService_nativeStop(JNIEnv *env, jclass
     close(s->listen_fd);
     close(s->wake_fd[0]);
     close(s->wake_fd[1]);
+    pthread_mutex_destroy(&s->ime_lock);
     pthread_mutex_destroy(&s->input_lock);
     pthread_mutex_destroy(&s->lock);
     free(s);

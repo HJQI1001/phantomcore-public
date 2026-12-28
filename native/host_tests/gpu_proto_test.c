@@ -25,8 +25,11 @@ int main(void) {
     expect("abi_out_frame_48", sizeof(pc_gpu_out_frame_t) == 48);
     expect("abi_out_release_16", sizeof(pc_gpu_out_release_t) == 16);
     expect("abi_pace_16", sizeof(pc_gpu_pace_t) == 16);
+    expect("abi_sink_16", sizeof(pc_gpu_sink_t) == 16);
     expect("msg_set_pace_8", PC_GPU_SET_PACE == 8);
+    expect("msg_set_sink_9", PC_GPU_SET_SINK == 9);
     expect("out_msg_pace_4", PC_OUT_PACE == 4);
+    expect("out_msg_sink_5", PC_OUT_SINK == 5);
 
     /* 2. 消息头校验 */
     pc_gpu_hdr_t h = { PC_GPU_MAGIC, PC_GPU_VERSION, PC_GPU_CMDS, 1, 20, 0, 0 };
@@ -121,6 +124,32 @@ int main(void) {
     expect("pace_bad_zero_target", pc_gpu_validate_pace(&bad) != 0);
     bad = (pc_gpu_pace_t){ 200u, 120u, 8333333ull };
     expect("pace_bad_gt_max", pc_gpu_validate_pace(&bad) != 0);
+
+    /* 5. 离屏渲染槽（OffscreenSink）参数校验与节流周期（M4-0a） */
+    pc_gpu_sink_t sk = pc_gpu_normalize_sink(PC_SINK_OFFSCREEN, 1u, 0u);
+    expect("sink_offscreen_1hz_ok", sk.mode == PC_SINK_OFFSCREEN && sk.max_bg_hz == 1u &&
+           sk.flags == 0u && pc_gpu_validate_sink(&sk) == 0 &&
+           pc_gpu_sink_bg_interval_ns(&sk) == 1000000000ull);
+    sk = pc_gpu_normalize_sink(PC_SINK_OFFSCREEN, 0u, 2u);
+    expect("sink_offscreen_zero_defaults_1hz", sk.max_bg_hz == 1u && sk.session_id == 2u &&
+           pc_gpu_validate_sink(&sk) == 0);
+    sk = pc_gpu_normalize_sink(PC_SINK_OFFSCREEN, 99u, 1u);
+    expect("sink_offscreen_clamped_5hz", sk.max_bg_hz == 5u &&
+           pc_gpu_sink_bg_interval_ns(&sk) == 200000000ull &&
+           pc_gpu_validate_sink(&sk) == 0);
+    sk = pc_gpu_normalize_sink(PC_SINK_DISPLAY, 1u, 0u);
+    expect("sink_display_interval_zero", sk.mode == PC_SINK_DISPLAY &&
+           pc_gpu_sink_bg_interval_ns(&sk) == 0ull && pc_gpu_validate_sink(&sk) == 0);
+
+    pc_gpu_sink_t bad_sk = { 2u, 1u, 0u, 0u };
+    expect("sink_bad_mode", pc_gpu_validate_sink(&bad_sk) != 0);
+    bad_sk = (pc_gpu_sink_t){ PC_SINK_OFFSCREEN, 0u, 0u, 0u };
+    expect("sink_bad_offscreen_zero_hz", pc_gpu_validate_sink(&bad_sk) != 0);
+    bad_sk = (pc_gpu_sink_t){ PC_SINK_OFFSCREEN, 6u, 0u, 0u };
+    expect("sink_bad_hz_gt_max", pc_gpu_validate_sink(&bad_sk) != 0);
+    bad_sk = (pc_gpu_sink_t){ PC_SINK_DISPLAY, 1u, 0u, 1u };
+    expect("sink_bad_nonzero_flags", pc_gpu_validate_sink(&bad_sk) != 0);
+    expect("sink_null_rejected", pc_gpu_validate_sink(NULL) != 0);
 
     printf("gpu_proto_test: pass=%d fail=%d\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -88,6 +88,9 @@ typedef struct ahb_gfx {
     uint32_t pace_target_hz;
     uint32_t pace_clamped_hz;
     uint64_t pace_interval_ns;
+    uint32_t sink_mode;
+    uint32_t sink_max_bg_hz;
+    uint64_t sink_switches;
     char backend_name[16];
     char backend_json[256];
     uint32_t crc_table[256];
@@ -196,6 +199,9 @@ static void write_backend_json_ahb(ahb_gfx_t *g, int force) {
             "  \"pace_target_hz\": %u,\n"
             "  \"pace_clamped_hz\": %u,\n"
             "  \"pace_interval_ns\": %llu,\n"
+            "  \"sink_mode\": \"%s\",\n"
+            "  \"sink_max_bg_hz\": %u,\n"
+            "  \"sink_switches\": %llu,\n"
             "  \"last_seq\": %llu\n"
             "}\n",
             g->backend_name,
@@ -207,6 +213,9 @@ static void write_backend_json_ahb(ahb_gfx_t *g, int force) {
             g->pace_target_hz,
             g->pace_clamped_hz,
             (unsigned long long)g->pace_interval_ns,
+            g->sink_mode == PC_SINK_OFFSCREEN ? "offscreen" : "display",
+            g->sink_max_bg_hz,
+            (unsigned long long)g->sink_switches,
             (unsigned long long)g->last_seq);
     fclose(fp);
     rename(tmp, g->backend_json);
@@ -478,6 +487,29 @@ static int send_out_release(int sock_fd, uint32_t slot, uint64_t seq, int fence_
     return sendmsg(sock_fd, &msg, MSG_NOSIGNAL) >= (ssize_t)sizeof h ? 0 : -1;
 }
 
+/* 向 :gpu_slot 发送离屏/前台渲染槽切换指令（M4-0a） */
+static int send_out_sink(int sock_fd, uint32_t mode, uint32_t max_bg_hz, uint32_t session_id) {
+    if (sock_fd < 0) return -1;
+    pc_gpu_sink_t sk = pc_gpu_normalize_sink(mode, max_bg_hz, session_id);
+    pc_gpu_hdr_t h;
+    memset(&h, 0, sizeof h);
+    h.magic = PC_GPU_MAGIC;
+    h.version = PC_GPU_VERSION;
+    h.type = PC_OUT_SINK;
+    h.seq = 0;
+    h.len = sizeof sk;
+    struct iovec iov[2];
+    iov[0].iov_base = &h;
+    iov[0].iov_len = sizeof h;
+    iov[1].iov_base = &sk;
+    iov[1].iov_len = sizeof sk;
+    struct msghdr msg;
+    memset(&msg, 0, sizeof msg);
+    msg.msg_iov = iov;
+    msg.msg_iovlen = 2;
+    return sendmsg(sock_fd, &msg, MSG_NOSIGNAL) >= (ssize_t)sizeof h ? 0 : -1;
+}
+
 static void ahb_release_slot(ahb_gfx_t *g, uint32_t idx) {
     if (idx >= PC_GPU_SLOTS) return;
     ahb_slot_rx_t *s = &g->slots[idx];
@@ -604,6 +636,10 @@ Java_io_github_shtouq_phantomcore_GuestSurfaceView_nativeCreateAhb(
         }
         (*env)->ReleaseStringUTFChars(env, jcsv, p);
     }
+    g->sink_mode = PC_SINK_DISPLAY;
+    g->sink_max_bg_hz = PC_GPU_SINK_DEFAULT_BG_HZ;
+    g->sink_switches = 1;
+    (void)send_out_sink(g->sock_fd, PC_SINK_DISPLAY, PC_GPU_SINK_DEFAULT_BG_HZ, 0u);
     write_backend_json_ahb(g, 1);
     eglMakeCurrent(g->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     return (jlong)(intptr_t)g;
@@ -676,6 +712,21 @@ Java_io_github_shtouq_phantomcore_GuestSurfaceView_nativeRenderAhbFrame(JNIEnv *
             g->pace_interval_ns = pace.interval_ns;
             write_backend_json_ahb(g, 1);
             return -3;
+        }
+        return -1;
+    }
+    if (hdr.type == PC_OUT_SINK) {
+        if (acq_fence >= 0) close(acq_fence);
+        if (hdr.len != sizeof(pc_gpu_sink_t) || (size_t)n < sizeof hdr + sizeof(pc_gpu_sink_t)) {
+            return -2;
+        }
+        pc_gpu_sink_t sk;
+        memcpy(&sk, &of, sizeof sk);
+        if (pc_gpu_validate_sink(&sk) == 0) {
+            g->sink_mode = sk.mode;
+            g->sink_max_bg_hz = sk.max_bg_hz;
+            g->sink_switches++;
+            write_backend_json_ahb(g, 1);
         }
         return -1;
     }
@@ -809,11 +860,32 @@ Java_io_github_shtouq_phantomcore_GuestSurfaceView_nativeGetPaceClampedHz(JNIEnv
     return g ? (jint)g->pace_clamped_hz : 0;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_io_github_shtouq_phantomcore_GuestSurfaceView_nativeSetAhbSink(
+    JNIEnv *env, jclass cls, jlong h, jint mode, jint maxBgHz, jint sessionId) {
+    (void)env; (void)cls;
+    ahb_gfx_t *g = (ahb_gfx_t *)(intptr_t)h;
+    if (!g || g->sock_fd < 0) return JNI_FALSE;
+    pc_gpu_sink_t sk = pc_gpu_normalize_sink((uint32_t)mode, (uint32_t)maxBgHz, (uint32_t)sessionId);
+    if (send_out_sink(g->sock_fd, sk.mode, sk.max_bg_hz, sk.session_id) != 0) return JNI_FALSE;
+    g->sink_mode = sk.mode;
+    g->sink_max_bg_hz = sk.max_bg_hz;
+    g->sink_switches++;
+    write_backend_json_ahb(g, 1);
+    return JNI_TRUE;
+}
+
 JNIEXPORT void JNICALL
 Java_io_github_shtouq_phantomcore_GuestSurfaceView_nativeDestroyAhb(JNIEnv *env, jclass cls, jlong h) {
     (void)env; (void)cls;
     ahb_gfx_t *g = (ahb_gfx_t *)(intptr_t)h;
     if (!g) return;
+    /* 销毁 Surface 前主动通知 :gpu_slot 切回离屏槽排空模式（M4-0a） */
+    if (g->sock_fd >= 0) {
+        (void)send_out_sink(g->sock_fd, PC_SINK_OFFSCREEN, g->sink_max_bg_hz, 0u);
+        g->sink_mode = PC_SINK_OFFSCREEN;
+        g->sink_switches++;
+    }
     write_backend_json_ahb(g, 1);
     eglMakeCurrent(g->dpy, g->surf, g->surf, g->ctx);
     for (uint32_t i = 0; i < PC_GPU_SLOTS; i++) ahb_release_slot(g, i);

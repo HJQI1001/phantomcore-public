@@ -56,6 +56,16 @@ typedef struct slot_server {
     uint32_t max_supported_hz;
     int disable_high_refresh;
     pc_gpu_pace_t pace;
+    /* OffscreenSink 状态与统计（M4-0a） */
+    pc_gpu_sink_t sink;
+    uint64_t sink_switches;
+    uint64_t offscreen_frames_drained;
+    uint64_t offscreen_frames_throttled;
+    uint64_t last_offscreen_drain_ns;
+    uint64_t last_sink_switch_ns;
+    uint64_t last_display_restore_us;
+    uint64_t max_display_restore_us;
+    int pending_display_restore;
     pc_slot_gles_t gles;
     uint64_t last_stats_ns;
     /* Vulkan/gfxstream 进程内运行态 */
@@ -287,6 +297,14 @@ static void write_stats(slot_server_t *s, int force) {
             "  \"frames_sent\": %llu,\n"
             "  \"frames_dropped\": %llu,\n"
             "  \"ahb_handles_sent\": %llu,\n"
+            "  \"sink_mode\": \"%s\",\n"
+            "  \"sink_max_bg_hz\": %u,\n"
+            "  \"sink_session_id\": %u,\n"
+            "  \"sink_switches\": %llu,\n"
+            "  \"offscreen_frames_drained\": %llu,\n"
+            "  \"offscreen_frames_throttled\": %llu,\n"
+            "  \"last_display_restore_us\": %llu,\n"
+            "  \"max_display_restore_us\": %llu,\n"
             "  \"last_seq\": %llu\n"
             "}\n",
             (unsigned long long)s->session_id,
@@ -303,6 +321,14 @@ static void write_stats(slot_server_t *s, int force) {
             (unsigned long long)s->frames_sent,
             (unsigned long long)s->frames_dropped,
             (unsigned long long)s->ahb_handles_sent,
+            s->sink.mode == PC_SINK_OFFSCREEN ? "offscreen" : "display",
+            s->sink.max_bg_hz,
+            s->sink.session_id,
+            (unsigned long long)s->sink_switches,
+            (unsigned long long)s->offscreen_frames_drained,
+            (unsigned long long)s->offscreen_frames_throttled,
+            (unsigned long long)s->last_display_restore_us,
+            (unsigned long long)s->max_display_restore_us,
             (unsigned long long)s->last_seq);
     fclose(fp);
     rename(tmp, s->stats_path);
@@ -326,15 +352,62 @@ static void close_gpu_client(slot_server_t *s, int ep) {
     s->cur_slot_dirty = 0;
 }
 
+/* 原地归还在途槽（保留已发句柄标记，供 out_client 在线切入 OFFSCREEN） */
+static void release_inflight_keep_sent(slot_server_t *s) {
+    for (uint32_t i = 0; i < PC_GPU_SLOTS; i++) {
+        pc_ahb_slot_t *sl = &s->gles.slots[i];
+        sl->in_flight = 0;
+        if (sl->release_fence >= 0) {
+            close(sl->release_fence);
+            sl->release_fence = -1;
+        }
+    }
+    s->has_cur_slot = 0;
+    s->cur_slot_dirty = 0;
+}
+
+/* 统一应用离屏槽模式切换并记录统计时间戳 */
+static void apply_sink_mode(slot_server_t *s, const pc_gpu_sink_t *req) {
+    pc_gpu_sink_t next = pc_gpu_normalize_sink(req->mode, req->max_bg_hz, req->session_id);
+    int mode_changed = (next.mode != s->sink.mode);
+    int param_changed = (next.max_bg_hz != s->sink.max_bg_hz || next.session_id != s->sink.session_id);
+    if (!mode_changed && !param_changed) return;
+    uint64_t now = now_mono_ns();
+    if (mode_changed) {
+        s->sink_switches++;
+        s->last_sink_switch_ns = now;
+        s->last_offscreen_drain_ns = 0;
+        if (next.mode == PC_SINK_OFFSCREEN) {
+            release_inflight_keep_sent(s);
+            s->pending_display_restore = 0;
+        } else {
+            /* 仅在活跃帧流从 OFFSCREEN 切回 DISPLAY 时计时，排除冷启首帧前空闲等待 */
+            s->pending_display_restore = (s->last_seq > 0 && s->gpu_client >= 0) ? 1 : 0;
+        }
+    }
+    s->sink = next;
+    write_stats(s, 1);
+    __android_log_print(ANDROID_LOG_INFO, TAG,
+                        "sink mode=%s bg_hz=%u sid=%u switches=%llu",
+                        next.mode == PC_SINK_OFFSCREEN ? "offscreen" : "display",
+                        next.max_bg_hz, next.session_id,
+                        (unsigned long long)s->sink_switches);
+}
+
 static void close_out_client(slot_server_t *s, int ep) {
     if (s->out_client >= 0) {
         epoll_ctl(ep, EPOLL_CTL_DEL, s->out_client, NULL);
         close(s->out_client);
         s->out_client = -1;
     }
-    /* 主进程断开时归还在途槽并清除句柄已发标记，重连后重新下发 */
+    /* 主进程断开时归还在途槽并自动切换至 OFFSCREEN 排空模式 */
     slot_ahb_reset_inflight(&s->gles);
     s->has_cur_slot = 0;
+    s->cur_slot_dirty = 0;
+    if (s->sink.mode != PC_SINK_OFFSCREEN) {
+        pc_gpu_sink_t off = pc_gpu_normalize_sink(PC_SINK_OFFSCREEN, s->sink.max_bg_hz, s->sink.session_id);
+        apply_sink_mode(s, &off);
+    }
 }
 
 static int ensure_render_slot(slot_server_t *s) {
@@ -396,19 +469,57 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
                             s->disable_high_refresh, (unsigned long long)res.interval_ns);
         break;
     }
+    case PC_GPU_SET_SINK: {
+        if (h.len != sizeof(pc_gpu_sink_t)) {
+            (void)send_pkt(s->gpu_client, PC_GPU_ERROR, h.seq, -8, NULL, 0, -1);
+            close_gpu_client(s, ep);
+            return;
+        }
+        pc_gpu_sink_t req;
+        memcpy(&req, buf, sizeof req);
+        if (pc_gpu_validate_sink(&req) != 0) {
+            (void)send_pkt(s->gpu_client, PC_GPU_ERROR, h.seq, -8, NULL, 0, -1);
+            close_gpu_client(s, ep);
+            return;
+        }
+        apply_sink_mode(s, &req);
+        (void)send_pkt(s->gpu_client, PC_GPU_SET_SINK, h.seq, 0, &s->sink, sizeof s->sink, -1);
+        if (s->out_client >= 0) {
+            (void)send_pkt(s->out_client, PC_OUT_SINK, h.seq, 0, &s->sink, sizeof s->sink, -1);
+        }
+        break;
+    }
     case PC_GPU_CMDS: {
         if (h.len == 0 || (h.len % sizeof(pc_gpu_cmd_t)) != 0) {
             (void)send_pkt(s->gpu_client, PC_GPU_ERROR, h.seq, -2, NULL, 0, -1);
             close_gpu_client(s, ep);
             return;
         }
+        uint32_t cnt = h.len / (uint32_t)sizeof(pc_gpu_cmd_t);
+        const pc_gpu_cmd_t *cmds = (const pc_gpu_cmd_t *)(void *)buf;
+        if (s->sink.mode == PC_SINK_OFFSCREEN || s->out_client < 0) {
+            uint64_t interval_ns = pc_gpu_sink_bg_interval_ns(&s->sink);
+            if (interval_ns == 0ull) interval_ns = 1000000000ull;
+            uint64_t now = now_mono_ns();
+            if (s->last_offscreen_drain_ns != 0ull && (now - s->last_offscreen_drain_ns) < interval_ns) {
+                /* 后台节流窗内仅校验指令合法性，跳过实际 GPU 绘制降低能耗 */
+                for (uint32_t i = 0; i < cnt; i++) {
+                    if (pc_gpu_validate_cmd(&cmds[i]) != 0) {
+                        (void)send_pkt(s->gpu_client, PC_GPU_ERROR, h.seq, -10, NULL, 0, -1);
+                        close_gpu_client(s, ep);
+                        return;
+                    }
+                }
+                s->cur_slot_dirty = 0;
+                break;
+            }
+        }
         if (ensure_render_slot(s) != 0) {
             /* 无空闲槽时丢弃本批渲染，避免阻塞 Guest */
             s->frames_dropped++;
             break;
         }
-        uint32_t cnt = h.len / (uint32_t)sizeof(pc_gpu_cmd_t);
-        int rc = slot_gles_exec_cmds(&s->gles, s->cur_slot, (const pc_gpu_cmd_t *)(void *)buf, cnt);
+        int rc = slot_gles_exec_cmds(&s->gles, s->cur_slot, cmds, cnt);
         if (rc != 0) {
             (void)send_pkt(s->gpu_client, PC_GPU_ERROR, h.seq, rc, NULL, 0, -1);
             close_gpu_client(s, ep);
@@ -428,7 +539,33 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
         if (req.frame_seq <= s->last_seq) req.frame_seq = s->last_seq + 1u;
         s->last_seq = req.frame_seq;
 
-        if (!s->cur_slot_dirty || !s->has_cur_slot || s->out_client < 0) {
+        if (s->sink.mode == PC_SINK_OFFSCREEN || s->out_client < 0) {
+            uint64_t interval_ns = pc_gpu_sink_bg_interval_ns(&s->sink);
+            if (interval_ns == 0ull) interval_ns = 1000000000ull;
+            uint64_t now = now_mono_ns();
+            if (s->last_offscreen_drain_ns == 0ull || (now - s->last_offscreen_drain_ns) >= interval_ns) {
+                /* 到达后台节流周期：向离屏 AHB 排空 1 帧并立即回收 fence */
+                if (s->has_cur_slot && s->cur_slot_dirty) {
+                    int fence_fd = -1;
+                    uint32_t crc = 0;
+                    if (slot_gles_present(&s->gles, s->cur_slot, 0, &fence_fd, &crc) == 0) {
+                        if (fence_fd >= 0) close(fence_fd);
+                    }
+                }
+                s->last_offscreen_drain_ns = now;
+                s->offscreen_frames_drained++;
+                s->frames_rendered++;
+            } else {
+                s->offscreen_frames_throttled++;
+            }
+            s->has_cur_slot = 0;
+            s->cur_slot_dirty = 0;
+            (void)send_pkt(s->gpu_client, PC_GPU_FRAME_DONE, h.seq, 0, &req, sizeof req, -1);
+            write_stats(s, 0);
+            break;
+        }
+
+        if (!s->cur_slot_dirty || !s->has_cur_slot) {
             s->frames_dropped++;
             s->has_cur_slot = 0;
             s->cur_slot_dirty = 0;
@@ -485,6 +622,18 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
                 s->gles.slots[s->cur_slot].frame_seq = req.frame_seq;
                 s->frames_sent++;
             }
+            if (s->pending_display_restore) {
+                uint64_t rus = (now_mono_ns() - s->last_sink_switch_ns) / 1000ull;
+                s->last_display_restore_us = rus;
+                if (rus > s->max_display_restore_us) s->max_display_restore_us = rus;
+                s->pending_display_restore = 0;
+                __android_log_print(ANDROID_LOG_INFO, TAG,
+                                    "display_restore_us=%llu max_us=%llu seq=%llu",
+                                    (unsigned long long)rus,
+                                    (unsigned long long)s->max_display_restore_us,
+                                    (unsigned long long)req.frame_seq);
+                write_stats(s, 1);
+            }
         }
         s->frames_rendered++;
         s->has_cur_slot = 0;
@@ -505,7 +654,32 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
         s->last_seq = req.frame.frame_seq;
 
         uint32_t slot_idx = 0;
-        if (s->out_client < 0 || slot_ahb_acquire_free(&s->gles, &slot_idx) != 0) {
+        if (s->sink.mode == PC_SINK_OFFSCREEN || s->out_client < 0) {
+            uint64_t interval_ns = pc_gpu_sink_bg_interval_ns(&s->sink);
+            if (interval_ns == 0ull) interval_ns = 1000000000ull;
+            uint64_t now = now_mono_ns();
+            if (s->last_offscreen_drain_ns == 0ull || (now - s->last_offscreen_drain_ns) >= interval_ns) {
+                if (slot_ahb_acquire_free(&s->gles, &slot_idx) == 0) {
+                    int fence_fd = -1;
+                    if (s->fn_vk_copy(req.guest_vk_image, s->gles.slots[slot_idx].ahb,
+                                      PC_SLOT_W, PC_SLOT_H, -1, &fence_fd) == 0) {
+                        if (fence_fd >= 0) close(fence_fd);
+                    } else if (fence_fd >= 0) {
+                        close(fence_fd);
+                    }
+                }
+                s->last_offscreen_drain_ns = now;
+                s->offscreen_frames_drained++;
+                s->frames_rendered++;
+            } else {
+                s->offscreen_frames_throttled++;
+            }
+            (void)send_pkt(s->gpu_client, PC_GPU_FRAME_DONE, h.seq, 0, &req.frame, sizeof req.frame, -1);
+            write_stats(s, 0);
+            break;
+        }
+
+        if (slot_ahb_acquire_free(&s->gles, &slot_idx) != 0) {
             s->frames_dropped++;
             (void)send_pkt(s->gpu_client, PC_GPU_FRAME_DONE, h.seq, 0, &req.frame, sizeof req.frame, -1);
             write_stats(s, 0);
@@ -571,6 +745,18 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
                 s->gles.slots[slot_idx].frame_seq = req.frame.frame_seq;
                 s->frames_sent++;
             }
+            if (s->pending_display_restore) {
+                uint64_t rus = (now_mono_ns() - s->last_sink_switch_ns) / 1000ull;
+                s->last_display_restore_us = rus;
+                if (rus > s->max_display_restore_us) s->max_display_restore_us = rus;
+                s->pending_display_restore = 0;
+                __android_log_print(ANDROID_LOG_INFO, TAG,
+                                    "display_restore_us=%llu max_us=%llu seq=%llu",
+                                    (unsigned long long)rus,
+                                    (unsigned long long)s->max_display_restore_us,
+                                    (unsigned long long)req.frame.frame_seq);
+                write_stats(s, 1);
+            }
         }
         s->frames_rendered++;
         (void)send_pkt(s->gpu_client, PC_GPU_FRAME_DONE, h.seq, 0, &req.frame, sizeof req.frame, -1);
@@ -607,6 +793,12 @@ static void handle_out_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
             sl->release_fence = rfd;
             sl->in_flight = 0;
             rfd = -1;
+        }
+    } else if (h.type == PC_OUT_SINK && h.len == sizeof(pc_gpu_sink_t)) {
+        pc_gpu_sink_t req;
+        memcpy(&req, buf, sizeof req);
+        if (pc_gpu_validate_sink(&req) == 0) {
+            apply_sink_mode(s, &req);
         }
     }
     if (rfd >= 0) close(rfd);
@@ -837,6 +1029,7 @@ Java_io_github_shtouq_phantomcore_GpuSlotService_nativeStart(
     s->pace = pc_gpu_clamp_pace(PC_GPU_PACE_DEFAULT_HZ, PC_GPU_PACE_SAFE_MAX_HZ, 0);
     load_host_pace_caps(s);
     s->pace = pc_gpu_clamp_pace(PC_GPU_PACE_DEFAULT_HZ, s->max_supported_hz, s->disable_high_refresh);
+    s->sink = pc_gpu_normalize_sink(PC_SINK_OFFSCREEN, PC_GPU_SINK_DEFAULT_BG_HZ, 0u);
 
     if (jfilesDir) (*env)->ReleaseStringUTFChars(env, jfilesDir, files);
     if (jbackend) (*env)->ReleaseStringUTFChars(env, jbackend, be);

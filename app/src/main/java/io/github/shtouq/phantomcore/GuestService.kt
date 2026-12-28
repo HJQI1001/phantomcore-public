@@ -427,6 +427,8 @@ class GuestService : Service() {
     @Synchronized
     private fun stopGuest() {
         io.github.shtouq.phantomcore.diag.GuestStopReceiver.clearSession()
+        // 停机前先全量唤醒可能处于 SIGSTOP 冻结态的 Guest 子进程，杜绝僵死残留
+        CtlClient.call(filesDir.absolutePath, CtlClient.CMD_APP_FREEZE, "action=sweep")
         CtlClient.call(filesDir.absolutePath, CtlClient.CMD_STOP)
         process?.let {
             try { it.destroy() } catch (_: Throwable) {}

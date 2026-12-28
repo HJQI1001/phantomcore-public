@@ -160,6 +160,7 @@ int boot_start_ulx_impl(void) {
     g_guest_ready = 0;
     if (g_binderd_pid <= 0 && spawn_binderd() != 0) return -1;
     boot_props_init();
+    boot_fusion_sync_props();
 
     int in_pipe[2], out_pipe[2];
     if (pipe2(in_pipe, O_CLOEXEC) || pipe2(out_pipe, O_CLOEXEC)) return -1;
@@ -216,7 +217,49 @@ int boot_start_ulx_impl(void) {
 
 void boot_stop_ulx_impl(uint32_t timeout_ms) {
     (void)timeout_ms;
-    if (g_guest_pid > 0) kill(-g_guest_pid, SIGKILL), kill(g_guest_pid, SIGKILL);
+    /* 停机前先全量 SIGCONT 唤醒已冻结子进程，避免停止态残留 */
+    (void)boot_lifecycle_sweep_resume();
+    boot_fusion_init();
+    if (g_vtab) {
+        int32_t self_pid = (int32_t)getpid();
+        for (uint32_t i = 0; i < PC_VPID_SLOTS; i++) {
+            pc_vpid_entry_t *e = &g_vtab->e[i];
+            uint32_t vs = atomic_load(&e->state);
+            if (vs != PC_VP_LIVE && vs != PC_VP_RESERVED) continue;
+            if (e->host_pid <= 0 || e->host_pid == self_pid) continue;
+            if (g_binderd_pid > 0 && e->host_pid == g_binderd_pid) continue;
+            if (e->host_starttime != 0u) {
+                char sp[64], sb[1024];
+                snprintf(sp, sizeof sp, "/proc/%d/stat", e->host_pid);
+                int sfd = open(sp, O_RDONLY | O_CLOEXEC);
+                if (sfd < 0) continue;
+                ssize_t sn = read(sfd, sb, sizeof sb - 1);
+                close(sfd);
+                if (sn <= 0) continue;
+                sb[sn] = '\0';
+                const char *rp = strrchr(sb, ')');
+                if (!rp) continue;
+                const char *p = rp + 1;
+                int field = 2;
+                while (*p && field < 21) {
+                    while (*p == ' ') p++;
+                    while (*p && *p != ' ') p++;
+                    field++;
+                }
+                while (*p == ' ') p++;
+                uint64_t rt_st = strtoull(p, NULL, 10);
+                if (rt_st != e->host_starttime) continue;
+            }
+            (void)kill((pid_t)e->host_pid, SIGCONT);
+            (void)kill((pid_t)e->host_pid, SIGKILL);
+        }
+    }
+    if (g_guest_pid > 0) {
+        (void)kill(-g_guest_pid, SIGCONT);
+        (void)kill(-g_guest_pid, SIGKILL);
+        (void)kill(g_guest_pid, SIGCONT);
+        (void)kill(g_guest_pid, SIGKILL);
+    }
     if (g_binderd_pid > 0) kill(g_binderd_pid, SIGTERM);
     g_guest_pid = 0;
     g_binderd_pid = 0;
@@ -414,6 +457,8 @@ int main(int argc, char **argv) {
     sigprocmask(SIG_SETMASK, &none, 0);
 
     boot_probe();
+    boot_lifecycle_init();
+    boot_fusion_init();
     if (g_boot.debuggable) boot_neg_app_execv();
     if (create_vtab() || create_fb()) { pc_log(6, "PC_INIT", "shared memory init failed"); return 1; }
     if (boot_logsink_init()) pc_log(5, "PC_INIT", "logsink init failed");
@@ -451,6 +496,7 @@ int main(int argc, char **argv) {
             if (pf[idx_cl[i]].fd >= 0 && (pf[idx_cl[i]].revents & (POLLIN | POLLHUP)))
                 boot_ctl_client_read(pf[idx_cl[i]].fd);
         boot_ctl_poll_pending();
+        boot_lifecycle_tick();
         reap();
     }
     boot_stop_guest();

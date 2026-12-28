@@ -14,7 +14,10 @@ enum pc_ctl_cmd {
     PC_CTL_KSU_STATUS = 11, /* M3-1b：只读查询 KSU 运行状态 JSON */
     PC_CTL_OVL_RELOAD = 12, /* M3-1b：触发 overlay.cfg 刷新以使运行中视图热重载 */
     PC_CTL_RESETPROP = 13,  /* M3-1c：虚拟 resetprop 读写共享属性区（支持 ro.* 原地更新） */
-    PC_CTL_VMOUNT = 14      /* M3-1c：虚拟 bind 绑定规则增删查（写入 overlay.cfg） */
+    PC_CTL_VMOUNT = 14,     /* M3-1c：虚拟 bind 绑定规则增删查（写入 overlay.cfg） */
+    PC_CTL_APP_FREEZE = 15, /* M4-0b：校验 host_starttime 并执行 SIGSTOP/SIGCONT/SWEEP */
+    PC_CTL_APP_LIFECYCLE = 16, /* M4-0b：前后台状态切换、空闲超时配置与生命周期快照 */
+    PC_CTL_FUSION_SESSION = 17 /* M4-1a：融合会话注册表 CRUD 与单一前台 DISPLAY 租约 */
 };
 typedef struct pc_ctl_hdr { uint32_t magic; uint16_t version, cmd; uint32_t len; int32_t status; } pc_ctl_hdr_t;
 #define PC_CTL_MAGIC 0x4C544350u /* "PCTL" */

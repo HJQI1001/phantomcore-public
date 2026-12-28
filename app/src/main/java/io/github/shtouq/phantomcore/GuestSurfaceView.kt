@@ -34,6 +34,7 @@ class GuestSurfaceView @JvmOverloads constructor(
         @JvmStatic external fun nativeRenderAhbFrame(handle: Long): Long
         @JvmStatic external fun nativeGetPaceTargetHz(handle: Long): Int
         @JvmStatic external fun nativeGetPaceClampedHz(handle: Long): Int
+        @JvmStatic external fun nativeSetAhbSink(handle: Long, mode: Int, maxBgHz: Int, sessionId: Int): Boolean
         @JvmStatic external fun nativeDestroyAhb(handle: Long)
 
         @JvmStatic external fun nativeResetTouchLog(filesDir: String)
@@ -50,13 +51,74 @@ class GuestSurfaceView @JvmOverloads constructor(
             vw: Int,
             vh: Int
         ): Boolean
+
+        private val LEASE_LOCK = Any()
+        @Volatile private var activeLeaseOwner: GuestSurfaceView? = null
     }
 
     private var thread: Thread? = null
     @Volatile private var running = false
+    @Volatile private var leasePaused = false
+    @Volatile private var surfaceValid = false
+    @Volatile private var activeHolder: SurfaceHolder? = null
+    @Volatile private var activeAhbHandle: Long = 0L
+    @Volatile private var fusionSessionId: Int = 0
     private val touchSeq = AtomicLong(0L)
     private val paceController = DisplayPaceController(context)
     @Volatile private var requestedPaceHz: Int = 30
+
+    /** 设置当前视图绑定的融合会话 ID（0 表示默认主视图） */
+    fun setFusionSessionId(sessionId: Int) {
+        fusionSessionId = sessionId.coerceIn(0, 4)
+    }
+
+    /** 抢占进程内唯一前台显示租约：先通知旧持有者让出并切离屏槽，避免双主抢占 :gpu_slot */
+    fun acquireDisplayLease() {
+        val oldOwner: GuestSurfaceView?
+        synchronized(LEASE_LOCK) {
+            oldOwner = if (activeLeaseOwner !== this) activeLeaseOwner else null
+            activeLeaseOwner = this
+            leasePaused = false
+        }
+        oldOwner?.yieldDisplayLeaseForHandoff()
+        val holder = activeHolder
+        if (surfaceValid && holder != null && !running && CtlClient.loaded) {
+            startRenderLoop(holder)
+        }
+    }
+
+    /** 被其他视图抢占时让出前台租约并切回离屏槽 */
+    private fun yieldDisplayLeaseForHandoff() {
+        leasePaused = true
+        running = false
+        setOffscreenSink(true)
+        thread?.interrupt()
+    }
+
+    /** 主动让出前台显示租约（退后台或销毁时调用），不干扰已接管的新持有者 */
+    fun yieldDisplayLease() {
+        val wasOwner: Boolean
+        synchronized(LEASE_LOCK) {
+            wasOwner = (activeLeaseOwner === this)
+            if (wasOwner) activeLeaseOwner = null
+            leasePaused = true
+        }
+        running = false
+        if (wasOwner) setOffscreenSink(true)
+        thread?.interrupt()
+    }
+
+    /** 切换离屏渲染槽模式（0=DISPLAY 前台上屏，1=OFFSCREEN 后台节流排空） */
+    fun setOffscreenSink(offscreen: Boolean, maxBgHz: Int = 1): Boolean {
+        val h = activeAhbHandle
+        if (h == 0L || !CtlClient.loaded) return false
+        val mode = if (offscreen) 1 else 0
+        return try {
+            nativeSetAhbSink(h, mode, maxBgHz.coerceIn(1, 5), fusionSessionId)
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     /** 设置目标呈现帧率档位（宿主侧将按物理上限钳制并同步至 Surface 与 :gpu_slot） */
     fun setTargetPaceHz(hz: Int) {
@@ -89,7 +151,14 @@ class GuestSurfaceView @JvmOverloads constructor(
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        activeHolder = holder
+        surfaceValid = true
         if (!CtlClient.loaded) return
+        acquireDisplayLease()
+    }
+
+    private fun startRenderLoop(holder: SurfaceHolder) {
+        if (running || leasePaused || !surfaceValid || !CtlClient.loaded) return
         val surface = holder.surface
         val files = context.filesDir.absolutePath
         // 渲染线程启动前先探测宿主刷新率上限并原子落盘 display_pace.json
@@ -143,6 +212,7 @@ class GuestSurfaceView @JvmOverloads constructor(
                     }
                     if (!running) break
                     if (handle != 0L) {
+                        activeAhbHandle = handle
                         while (running) {
                             val seq = try { nativeRenderAhbFrame(handle) } catch (_: Throwable) { -2L }
                             if (seq == -3L) {
@@ -157,6 +227,7 @@ class GuestSurfaceView @JvmOverloads constructor(
                             }
                             if (seq == -2L) break
                         }
+                        activeAhbHandle = 0L
                         try { nativeDestroyAhb(handle) } catch (_: Throwable) {}
                         if (running) {
                             try { Thread.sleep(250) } catch (_: InterruptedException) { break }
@@ -276,9 +347,10 @@ class GuestSurfaceView @JvmOverloads constructor(
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        running = false
+        surfaceValid = false
+        activeHolder = null
+        yieldDisplayLease()
         paceController.detach()
-        thread?.interrupt()
         thread?.join(1000)
         thread = null
     }
