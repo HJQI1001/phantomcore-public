@@ -64,7 +64,7 @@ val pcGuestPrograms = listOf(
     "guest_init", "pc_gfxdemo", "pc_testservice", "pc_bindertest", "t_exec",
     "t_syscall", "t_vpid", "pc_soak", "t_exec_static", "pc_codecd", "pc_codectest",
     "pc_audiotest", "pc_sensortest", "pc_inputtest", "pc_overlay_test", "pc_ksu_test",
-    "pc_resetprop", "pc_vmount", "pc_zygisk_harness", "libpc_zygisk_sample.so", "pc_meta_test", "pc_sink_test", "pc_freeze_test", "pc_fusion_test", "pc_ime_test",
+    "pc_resetprop", "pc_vmount", "pc_zygisk_harness", "libpc_zygisk_sample.so", "pc_meta_test", "pc_sink_test", "pc_freeze_test", "pc_fusion_test", "pc_ime_test", "pc_bridge_test",
 )
 val syncGuestAssets = tasks.register("syncGuestAssets") {
     description = "Copy freshly built guest programs into src/main/assets"

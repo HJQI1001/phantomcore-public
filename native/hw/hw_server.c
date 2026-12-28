@@ -21,10 +21,11 @@
 #define TAG "PC_HW_SRV"
 
 static pc_hw_server_t *g_srv;
+static JavaVM *g_jvm;
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
-    (void)vm;
     (void)reserved;
+    g_jvm = vm;
     pc_common_page_init();
     struct rlimit rl;
     if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < rl.rlim_max) {
@@ -32,6 +33,25 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         (void)setrlimit(RLIMIT_NOFILE, &rl);
     }
     return JNI_VERSION_1_6;
+}
+
+JNIEnv *hw_attach_env(int *out_detached) {
+    if (out_detached) *out_detached = 0;
+    if (!g_jvm) return NULL;
+    JNIEnv *env = NULL;
+    jint r = (*g_jvm)->GetEnv(g_jvm, (void **)&env, JNI_VERSION_1_6);
+    if (r == JNI_OK) return env;
+    if (r == JNI_EDETACHED && (*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) == 0) {
+        if (out_detached) *out_detached = 1;
+        return env;
+    }
+    return NULL;
+}
+
+void hw_detach_env(int detached) {
+    if (detached && g_jvm) {
+        (void)(*g_jvm)->DetachCurrentThread(g_jvm);
+    }
 }
 
 uint64_t hw_mono_ns(void) {
@@ -240,6 +260,9 @@ static void *conn_worker(void *p) {
         case PC_CH_IME:
             hw_ime_handle_conn(srv, fd, &h, buf, rx_fds, rx_nfds);
             goto done;
+        case PC_CH_BRIDGE:
+            hw_bridge_handle_conn(srv, fd, &h, buf, rx_fds, rx_nfds);
+            goto done;
         default:
             for (uint32_t i = 0; i < rx_nfds; i++) if (rx_fds[i] >= 0) close(rx_fds[i]);
             atomic_fetch_add(&srv->total_errors, 1);
@@ -356,7 +379,7 @@ static void copy_jstr(JNIEnv *env, jstring js, char *dst, size_t cap) {
 
 JNIEXPORT jboolean JNICALL
 Java_io_github_shtouq_phantomcore_HwBridgeService_nativeStart(
-    JNIEnv *env, jclass cls, jstring jfilesDir,
+    JNIEnv *env, jclass cls, jobject jservice, jstring jfilesDir,
     jstring jhwAvc, jstring jswAvc, jint avcMaxW, jint avcMaxH,
     jstring jhwHevc, jstring jswHevc, jint hevcMaxW, jint hevcMaxH) {
     (void)cls;
@@ -366,8 +389,11 @@ Java_io_github_shtouq_phantomcore_HwBridgeService_nativeStart(
     pthread_mutex_init(&s->lock, NULL);
     pthread_mutex_init(&s->input_lock, NULL);
     pthread_mutex_init(&s->ime_lock, NULL);
+    pthread_mutex_init(&s->bridge_lock, NULL);
+    pc_bridge_notif_limiter_init(&s->bridge_lim);
     s->input_sub_fd = -1;
     s->ime_sub_fd = -1;
+    if (jservice) s->service_ref = (*env)->NewGlobalRef(env, jservice);
     s->listen_fd = -1;
     s->wake_fd[0] = -1;
     s->wake_fd[1] = -1;
@@ -462,6 +488,11 @@ Java_io_github_shtouq_phantomcore_HwBridgeService_nativeStop(JNIEnv *env, jclass
     close(s->listen_fd);
     close(s->wake_fd[0]);
     close(s->wake_fd[1]);
+    if (s->service_ref) {
+        (*env)->DeleteGlobalRef(env, s->service_ref);
+        s->service_ref = NULL;
+    }
+    pthread_mutex_destroy(&s->bridge_lock);
     pthread_mutex_destroy(&s->ime_lock);
     pthread_mutex_destroy(&s->input_lock);
     pthread_mutex_destroy(&s->lock);

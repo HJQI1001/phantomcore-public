@@ -25,6 +25,7 @@ class HwBridgeService : Service() {
 
         @JvmStatic
         external fun nativeStart(
+            service: HwBridgeService,
             filesDir: String,
             hwAvc: String, swAvc: String, avcMaxW: Int, avcMaxH: Int,
             hwHevc: String, swHevc: String, hevcMaxW: Int, hevcMaxH: Int
@@ -92,6 +93,7 @@ class HwBridgeService : Service() {
                     val hevc = discoverDecoders("video/hevc")
                     val ok = try {
                         nativeStart(
+                            this@HwBridgeService,
                             files,
                             avc.hwName, avc.swName, avc.maxW, avc.maxH,
                             hevc.hwName, hevc.swName, hevc.maxW, hevc.maxH
@@ -113,6 +115,41 @@ class HwBridgeService : Service() {
             }
             return super.onTransact(code, data, reply, flags)
         }
+    }
+
+    /** 供 libphantom_hw.so 经 JNI 回调投递代理通知（M4-2b） */
+    fun onBridgeNotifyPost(sessionId: Int, notifyId: Int, titleBytes: ByteArray, bodyBytes: ByteArray): Int {
+        return io.github.shtouq.phantomcore.bridge.GuestBridgeController.postNotification(
+            applicationContext,
+            sessionId,
+            notifyId,
+            String(titleBytes, Charsets.UTF_8),
+            String(bodyBytes, Charsets.UTF_8)
+        )
+    }
+
+    /** 供 libphantom_hw.so 经 JNI 回调取消代理通知 */
+    fun onBridgeNotifyCancel(sessionId: Int, notifyId: Int): Int {
+        return io.github.shtouq.phantomcore.bridge.GuestBridgeController.cancelNotification(
+            applicationContext, sessionId, notifyId
+        )
+    }
+
+    /** 供 libphantom_hw.so 经 JNI 回调处理白名单外部链接打开请求 */
+    fun onBridgeIntentOpen(sessionId: Int, uriBytes: ByteArray): Int {
+        return io.github.shtouq.phantomcore.bridge.GuestBridgeController.handleOpenUri(
+            applicationContext, sessionId, String(uriBytes, Charsets.UTF_8)
+        )
+    }
+
+    /** 供 libphantom_hw.so 经 JNI 回调处理受控文件只读分享请求 */
+    fun onBridgeIntentShare(sessionId: Int, pathBytes: ByteArray, mimeBytes: ByteArray): Int {
+        return io.github.shtouq.phantomcore.bridge.GuestBridgeController.handleShareFile(
+            applicationContext,
+            sessionId,
+            String(pathBytes, Charsets.UTF_8),
+            String(mimeBytes, Charsets.UTF_8)
+        )
     }
 
     override fun onBind(intent: Intent?): IBinder = binder

@@ -1,6 +1,7 @@
 /* PhantomCore M2-3: :hw_bridge 服务端内部共享声明 */
 #ifndef PC_HW_PRIV_H
 #define PC_HW_PRIV_H
+#include <jni.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -66,7 +67,15 @@ typedef struct pc_hw_server {
     uint32_t ime_q_count;
     uint64_t ime_forwarded;
     uint64_t ime_overflow;
+
+    /* 宿主通知代理限流器与 JNI 回调句柄（M4-2b，PC_CH_BRIDGE=6） */
+    pthread_mutex_t bridge_lock;
+    pc_bridge_notif_limiter_t bridge_lim;
+    jobject service_ref;
 } pc_hw_server_t;
+
+JNIEnv *hw_attach_env(int *out_detached);
+void hw_detach_env(int detached);
 
 uint64_t hw_mono_ns(void);
 uint64_t hw_count_open_fds(void);
@@ -91,5 +100,8 @@ void hw_input_handle_conn(pc_hw_server_t *srv, int conn_fd,
 void hw_ime_handle_conn(pc_hw_server_t *srv, int conn_fd,
                         const pc_hw_hdr_t *first_h, const uint8_t *first_buf,
                         int *first_fds, uint32_t first_nfds);
+void hw_bridge_handle_conn(pc_hw_server_t *srv, int conn_fd,
+                           const pc_hw_hdr_t *first_h, const uint8_t *first_buf,
+                           int *first_fds, uint32_t first_nfds);
 
 #endif

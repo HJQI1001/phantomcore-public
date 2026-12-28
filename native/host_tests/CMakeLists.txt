@@ -95,3 +95,7 @@ target_include_directories(fusion_test PRIVATE ${PC_INC})
 # M4-2a 中文输入法桥接协议 ABI、UTF-8 校验与边界负例单测（可移植 C17）
 add_executable(ime_test ime_test.c)
 target_include_directories(ime_test PRIVATE ${PC_INC})
+
+# M4-2b 通知代理限流、活跃上限与受控 Intent 白名单单测（可移植 C17）
+add_executable(bridge_test bridge_test.c)
+target_include_directories(bridge_test PRIVATE ${PC_INC})

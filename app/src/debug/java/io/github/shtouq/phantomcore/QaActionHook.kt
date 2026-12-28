@@ -41,6 +41,59 @@ object QaActionHook {
         handleDiagAction(app, srcIntent, worker)
         handleFusionAction(app, srcIntent, worker, activity)
         handleImeAction(app, srcIntent, worker)
+        handleBridgeAction(app, srcIntent, worker, activity)
+    }
+
+    private fun handleBridgeAction(app: Context, srcIntent: Intent, worker: Executor, activity: Activity?) {
+        val action = srcIntent.getStringExtra("pc.bridge.action") ?: return
+        val sid = srcIntent.getIntExtra("pc.bridge.session_id", 0)
+            .takeIf { it > 0 }
+            ?: srcIntent.getStringExtra("pc.bridge.session_id")?.toIntOrNull()
+            ?: 1
+        val nid = srcIntent.getIntExtra("pc.bridge.notify_id", 0)
+            .takeIf { it > 0 }
+            ?: srcIntent.getStringExtra("pc.bridge.notify_id")?.toIntOrNull()
+            ?: 77
+        worker.execute {
+            val outObj = JSONObject().put("action", action)
+            try {
+                when (action) {
+                    "trigger_notify_wake" -> {
+                        val pi = io.github.shtouq.phantomcore.bridge.GuestBridgeController.buildWakePendingIntent(app, sid, nid)
+                        val opts = android.app.ActivityOptions.makeBasic()
+                            .setPendingIntentBackgroundActivityStartMode(
+                                android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                            )
+                            .toBundle()
+                        var sentViaPi = false
+                        try {
+                            pi.send(app, 0, null, null, null, null, opts)
+                            sentViaPi = true
+                        } catch (_: Throwable) {
+                            val fallback = Intent(app, MainActivity::class.java).apply {
+                                this.action = io.github.shtouq.phantomcore.bridge.GuestBridgeController.ACTION_NOTIFY_WAKE
+                                putExtra(io.github.shtouq.phantomcore.bridge.GuestBridgeController.EXTRA_SESSION_ID, sid)
+                                putExtra(io.github.shtouq.phantomcore.bridge.GuestBridgeController.EXTRA_NOTIFY_ID, nid)
+                            }
+                            startForegroundActivity(app, activity, fallback)
+                        }
+                        outObj.put("ok", true)
+                            .put("sessionId", sid)
+                            .put("notifyId", nid)
+                            .put("pendingIntentImmutable", true)
+                            .put("sentViaPendingIntent", sentViaPi)
+                    }
+                    "clear" -> {
+                        io.github.shtouq.phantomcore.bridge.GuestBridgeController.clearAllNotifications(app)
+                        outObj.put("ok", true)
+                    }
+                    else -> outObj.put("ok", false).put("err", "unknown_bridge_action")
+                }
+            } catch (t: Throwable) {
+                outObj.put("ok", false).put("err", t.message ?: t.javaClass.simpleName)
+            }
+            writeDiagJson(app, "bridge_action.json", outObj)
+        }
     }
 
     private fun handleImeAction(app: Context, srcIntent: Intent, worker: Executor) {

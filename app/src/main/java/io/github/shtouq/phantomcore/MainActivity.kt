@@ -103,7 +103,7 @@ class MainActivity : Activity() {
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyPaceExtra(intent)
-        if (!handleShortcutIntent(intent)) {
+        if (!handleShortcutIntent(intent) && !handleBridgeWakeIntent(intent)) {
             QaActionHook.handleIntent(applicationContext, intent, rootfsWorker, this)
         }
         PpkDetector.addListener(ppkListener)
@@ -114,10 +114,63 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         applyPaceExtra(intent)
-        if (!handleShortcutIntent(intent)) {
+        if (!handleShortcutIntent(intent) && !handleBridgeWakeIntent(intent)) {
             QaActionHook.handleIntent(applicationContext, intent, rootfsWorker, this)
         }
         if (intent?.getBooleanExtra("autostart", false) == true) startGuest(intent)
+    }
+
+    /** 处理代理通知点击唤醒：校验仅含整型 session_id/notify_id，立即全量 SIGCONT 解冻并拉起会话卡片 */
+    private fun handleBridgeWakeIntent(srcIntent: Intent?): Boolean {
+        if (srcIntent == null) return false
+        if (srcIntent.action != io.github.shtouq.phantomcore.bridge.GuestBridgeController.ACTION_NOTIFY_WAKE) {
+            return false
+        }
+        val sk = io.github.shtouq.phantomcore.bridge.GuestBridgeController.EXTRA_SESSION_ID
+        val nk = io.github.shtouq.phantomcore.bridge.GuestBridgeController.EXTRA_NOTIFY_ID
+        val keys = srcIntent.extras?.keySet() ?: return true
+        if (!keys.all { it == sk || it == nk }) {
+            append("bridge wake rejected: unexpected extras")
+            return true
+        }
+        val sid = srcIntent.getIntExtra(sk, 0)
+        val nid = srcIntent.getIntExtra(nk, 0)
+        val app = applicationContext
+        rootfsWorker.execute {
+            val (sweepRc, sweepBody) = CtlClient.call(app.filesDir.absolutePath, CtlClient.CMD_APP_FREEZE, "action=sweep")
+            val (bgRc, _) = CtlClient.call(app.filesDir.absolutePath, CtlClient.CMD_APP_LIFECYCLE, "bg=0")
+            val resumed = try { org.json.JSONObject(sweepBody).optInt("resumed", 0) } catch (_: Throwable) { 0 }
+            val session = if (sid in 1..io.github.shtouq.phantomcore.fusion.FusionSessionStore.MAX_SESSIONS) {
+                io.github.shtouq.phantomcore.fusion.FusionSessionStore.getSession(app, sid)
+            } else null
+            if (session != null) {
+                io.github.shtouq.phantomcore.fusion.FusionSessionStore.focus(app, sid)
+            }
+            try {
+                val diagDir = java.io.File(app.filesDir, "diag").apply { mkdirs() }
+                val dst = java.io.File(diagDir, "bridge_wake_last.json")
+                val tmp = java.io.File(diagDir, "bridge_wake_last.json.tmp")
+                tmp.writeText(
+                    org.json.JSONObject()
+                        .put("sessionId", sid)
+                        .put("notifyId", nid)
+                        .put("sweepRc", sweepRc)
+                        .put("sweepResumed", resumed)
+                        .put("bg0Rc", bgRc)
+                        .put("sessionFound", session != null)
+                        .toString(),
+                    Charsets.UTF_8
+                )
+                tmp.renameTo(dst)
+            } catch (_: Throwable) {}
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (session != null) {
+                    startActivity(io.github.shtouq.phantomcore.fusion.FusionAppActivity.createLaunchIntent(this, sid))
+                }
+            }
+        }
+        return true
     }
 
     /** 处理受控桌面快捷方式分发：仅接受单一整型会话 ID，内部转跳独立多任务卡片 */

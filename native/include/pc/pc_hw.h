@@ -29,7 +29,8 @@ enum pc_hw_channel {
     PC_CH_AUDIO  = 2,
     PC_CH_SENSOR = 3,
     PC_CH_INPUT  = 4,
-    PC_CH_IME    = 5
+    PC_CH_IME    = 5,
+    PC_CH_BRIDGE = 6
 };
 
 /* 消息类型枚举 */
@@ -58,7 +59,13 @@ enum pc_hw_type {
     PC_INPUT_EVENT       = 64,
 
     PC_IME_EVENT         = 80,
-    PC_IME_ACK           = 81
+    PC_IME_ACK           = 81,
+
+    PC_BRIDGE_NOTIFY_POST   = 96,
+    PC_BRIDGE_NOTIFY_CANCEL = 97,
+    PC_BRIDGE_INTENT_OPEN   = 98,
+    PC_BRIDGE_INTENT_SHARE  = 99,
+    PC_BRIDGE_REPLY         = 100
 };
 
 /* 错误码枚举 */
@@ -417,6 +424,266 @@ static inline int pc_ime_validate_event(const pc_ime_event_t *ev, const uint8_t 
         return pc_ime_validate_utf8(text, ev->text_len);
     }
     return PC_HW_OK;
+}
+
+/* M4-2b：宿主通知代理与受控 Intent 桥接协议（PC_CH_BRIDGE = 6，架构 4.5 节） */
+#define PC_BRIDGE_MAX_NOTIFY_RATE  5u    /* 每秒最多投递 5 条通知 */
+#define PC_BRIDGE_MAX_ACTIVE_NOTIF 16u   /* 单会话同时最多活跃 16 条通知 */
+#define PC_BRIDGE_MAX_SESSIONS     4u
+#define PC_BRIDGE_MAX_TITLE_BYTES  128u
+#define PC_BRIDGE_MAX_BODY_BYTES   512u
+#define PC_BRIDGE_MAX_URI_BYTES    1024u
+#define PC_BRIDGE_MAX_MIME_BYTES   128u
+#define PC_BRIDGE_KIND_OPEN_URI    1u
+#define PC_BRIDGE_KIND_SHARE_FILE  2u
+
+typedef struct pc_bridge_notify {
+    uint32_t session_id;
+    uint32_t notify_id;
+    uint16_t title_len; /* <= 128 B */
+    uint16_t body_len;  /* <= 512 B */
+    uint32_t flags;     /* 保留位，须为 0 */
+} pc_bridge_notify_t;
+
+typedef struct pc_bridge_intent {
+    uint32_t session_id;
+    uint16_t kind;     /* 1=OPEN_URI, 2=SHARE_FILE */
+    uint16_t uri_len;  /* <= 1024 B */
+    uint32_t mime_len; /* <= 128 B */
+    uint32_t flags;    /* 保留位，须为 0 */
+} pc_bridge_intent_t;
+
+typedef struct pc_bridge_reply {
+    uint32_t session_id;
+    uint16_t op;
+    uint16_t accepted; /* 1=通过并执行，0=已拒收 */
+    int32_t  err_code; /* enum pc_hw_status */
+    uint32_t reserved;
+} pc_bridge_reply_t;
+
+_Static_assert(sizeof(pc_bridge_notify_t) == 16, "pc_bridge_notify_t abi");
+_Static_assert(sizeof(pc_bridge_intent_t) == 16, "pc_bridge_intent_t abi");
+_Static_assert(sizeof(pc_bridge_reply_t) == 16, "pc_bridge_reply_t abi");
+
+/* 单会话通知限流与活跃 ID 追踪器（0..4 共 5 个槽位） */
+typedef struct pc_bridge_notif_bucket {
+    uint64_t rate_ts[PC_BRIDGE_MAX_NOTIFY_RATE];
+    uint32_t active_ids[PC_BRIDGE_MAX_ACTIVE_NOTIF];
+    uint8_t  active_used[PC_BRIDGE_MAX_ACTIVE_NOTIF];
+} pc_bridge_notif_bucket_t;
+
+typedef struct pc_bridge_notif_limiter {
+    pc_bridge_notif_bucket_t b[PC_BRIDGE_MAX_SESSIONS + 1u];
+} pc_bridge_notif_limiter_t;
+
+static inline void pc_bridge_notif_limiter_init(pc_bridge_notif_limiter_t *lim) {
+    if (!lim) return;
+    memset(lim, 0, sizeof *lim);
+}
+
+static inline int pc_bridge_notif_try_post(pc_bridge_notif_limiter_t *lim,
+                                           uint32_t session_id,
+                                           uint32_t notify_id,
+                                           uint64_t now_ns,
+                                           int *out_inserted_slot) {
+    if (out_inserted_slot) *out_inserted_slot = -1;
+    if (!lim || session_id > PC_BRIDGE_MAX_SESSIONS) return PC_HW_E_PROTO;
+    pc_bridge_notif_bucket_t *bk = &lim->b[session_id];
+    const uint64_t window_ns = 1000000000ull;
+
+    /* 1. 滑动 1 秒窗口速率限制（<= 5 条/秒） */
+    int free_rate = -1;
+    for (uint32_t i = 0u; i < PC_BRIDGE_MAX_NOTIFY_RATE; i++) {
+        if (bk->rate_ts[i] == 0u || now_ns < bk->rate_ts[i] || (now_ns - bk->rate_ts[i]) >= window_ns) {
+            free_rate = (int)i;
+            break;
+        }
+    }
+    if (free_rate < 0) return PC_HW_E_LIMIT;
+
+    /* 2. 活跃通知上限（<= 16 条，更新同 ID 不占新槽位） */
+    int existing = -1;
+    int free_active = -1;
+    for (uint32_t i = 0u; i < PC_BRIDGE_MAX_ACTIVE_NOTIF; i++) {
+        if (bk->active_used[i] && bk->active_ids[i] == notify_id) {
+            existing = (int)i;
+            break;
+        }
+        if (!bk->active_used[i] && free_active < 0) {
+            free_active = (int)i;
+        }
+    }
+    if (existing < 0) {
+        if (free_active < 0) return PC_HW_E_LIMIT;
+        bk->active_used[free_active] = 1u;
+        bk->active_ids[free_active] = notify_id;
+        if (out_inserted_slot) *out_inserted_slot = free_active;
+    }
+    bk->rate_ts[free_rate] = now_ns;
+    return PC_HW_OK;
+}
+
+static inline void pc_bridge_notif_rollback(pc_bridge_notif_limiter_t *lim,
+                                            uint32_t session_id,
+                                            int slot) {
+    if (!lim || session_id > PC_BRIDGE_MAX_SESSIONS) return;
+    if (slot < 0 || slot >= (int)PC_BRIDGE_MAX_ACTIVE_NOTIF) return;
+    lim->b[session_id].active_used[slot] = 0u;
+    lim->b[session_id].active_ids[slot] = 0u;
+}
+
+static inline int pc_bridge_notif_cancel(pc_bridge_notif_limiter_t *lim,
+                                         uint32_t session_id,
+                                         uint32_t notify_id) {
+    if (!lim || session_id > PC_BRIDGE_MAX_SESSIONS) return PC_HW_E_PROTO;
+    pc_bridge_notif_bucket_t *bk = &lim->b[session_id];
+    for (uint32_t i = 0u; i < PC_BRIDGE_MAX_ACTIVE_NOTIF; i++) {
+        if (bk->active_used[i] && bk->active_ids[i] == notify_id) {
+            bk->active_used[i] = 0u;
+            bk->active_ids[i] = 0u;
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static inline int pc_bridge_ascii_lower(uint8_t c) {
+    return (c >= 'A' && c <= 'Z') ? (int)(c + 32u) : (int)c;
+}
+
+static inline int pc_bridge_starts_with_ci(const uint8_t *s, uint32_t len, const char *prefix) {
+    size_t pl = strlen(prefix);
+    if ((size_t)len < pl) return 0;
+    for (size_t i = 0u; i < pl; i++) {
+        if (pc_bridge_ascii_lower(s[i]) != pc_bridge_ascii_lower((uint8_t)prefix[i])) return 0;
+    }
+    return 1;
+}
+
+static inline int pc_bridge_contains_ci(const uint8_t *s, uint32_t len, const char *needle) {
+    size_t nl = strlen(needle);
+    if (nl == 0u || (size_t)len < nl) return 0;
+    for (size_t i = 0u; i + nl <= (size_t)len; i++) {
+        size_t j = 0u;
+        while (j < nl && pc_bridge_ascii_lower(s[i + j]) == pc_bridge_ascii_lower((uint8_t)needle[j])) j++;
+        if (j == nl) return 1;
+    }
+    return 0;
+}
+
+static inline int pc_bridge_validate_notify(const pc_bridge_notify_t *n,
+                                            const uint8_t *payload,
+                                            uint32_t payload_len,
+                                            int is_cancel) {
+    if (!n || n->flags != 0u || n->session_id > PC_BRIDGE_MAX_SESSIONS) return PC_HW_E_PROTO;
+    if (is_cancel) {
+        return (n->title_len == 0u && n->body_len == 0u && payload_len == sizeof(*n))
+               ? PC_HW_OK : PC_HW_E_PROTO;
+    }
+    if (n->title_len == 0u || n->title_len > PC_BRIDGE_MAX_TITLE_BYTES) {
+        return n->title_len > PC_BRIDGE_MAX_TITLE_BYTES ? PC_HW_E_SIZE : PC_HW_E_PROTO;
+    }
+    if (n->body_len > PC_BRIDGE_MAX_BODY_BYTES) return PC_HW_E_SIZE;
+    if (payload_len != (uint32_t)sizeof(*n) + n->title_len + n->body_len) return PC_HW_E_SIZE;
+    if (!payload) return PC_HW_E_PROTO;
+    if (pc_ime_validate_utf8(payload, n->title_len) != PC_HW_OK) return PC_HW_E_PROTO;
+    for (uint32_t i = 0u; i < n->title_len; i++) {
+        if (payload[i] < 0x20u || payload[i] == 0x7fu) return PC_HW_E_PROTO;
+    }
+    if (n->body_len > 0u) {
+        const uint8_t *body = payload + n->title_len;
+        if (pc_ime_validate_utf8(body, n->body_len) != PC_HW_OK) return PC_HW_E_PROTO;
+        for (uint32_t i = 0u; i < n->body_len; i++) {
+            if ((body[i] < 0x20u && body[i] != '\n') || body[i] == 0x7fu) return PC_HW_E_PROTO;
+        }
+    }
+    return PC_HW_OK;
+}
+
+static inline int pc_bridge_validate_open_uri(const uint8_t *uri, uint32_t len) {
+    if (!uri || len < 5u || len > PC_BRIDGE_MAX_URI_BYTES) return PC_HW_E_PROTO;
+    if (pc_ime_validate_utf8(uri, len) != PC_HW_OK) return PC_HW_E_PROTO;
+    for (uint32_t i = 0u; i < len; i++) {
+        if (uri[i] <= 0x20u || uri[i] == 0x7fu || uri[i] == '\\') return PC_HW_E_PROTO;
+    }
+    if (pc_bridge_contains_ci(uri, len, "#intent") ||
+        pc_bridge_contains_ci(uri, len, "intent:") ||
+        pc_bridge_contains_ci(uri, len, "component=")) {
+        return PC_HW_E_PROTO;
+    }
+    if (pc_bridge_starts_with_ci(uri, len, "https://")) {
+        return len > 8u ? PC_HW_OK : PC_HW_E_PROTO;
+    }
+    if (pc_bridge_starts_with_ci(uri, len, "mailto:")) {
+        return memchr(uri + 7u, '@', len - 7u) != NULL ? PC_HW_OK : PC_HW_E_PROTO;
+    }
+    if (pc_bridge_starts_with_ci(uri, len, "geo:")) {
+        uint8_t c4 = uri[4];
+        return ((c4 >= '0' && c4 <= '9') || c4 == '-') ? PC_HW_OK : PC_HW_E_PROTO;
+    }
+    return PC_HW_E_PROTO;
+}
+
+static inline int pc_bridge_validate_share_path(const uint8_t *path, uint32_t len) {
+    static const char *const k_prefix = "/data/local/tmp/";
+    const uint32_t plen = 16u;
+    if (!path || len <= plen || len > PC_BRIDGE_MAX_URI_BYTES) return PC_HW_E_PROTO;
+    if (pc_ime_validate_utf8(path, len) != PC_HW_OK) return PC_HW_E_PROTO;
+    if (memcmp(path, k_prefix, plen) != 0) return PC_HW_E_PROTO;
+    for (uint32_t i = 0u; i < len; i++) {
+        if (path[i] < 0x20u || path[i] == 0x7fu || path[i] == '\\') return PC_HW_E_PROTO;
+    }
+    /* 按 '/' 逐段禁止 '.' 与 '..' 穿越 */
+    uint32_t seg_start = plen;
+    for (uint32_t i = plen; i <= len; i++) {
+        if (i == len || path[i] == '/') {
+            uint32_t sl = i - seg_start;
+            if (sl == 0u) return PC_HW_E_PROTO;
+            if (sl == 1u && path[seg_start] == '.') return PC_HW_E_PROTO;
+            if (sl == 2u && path[seg_start] == '.' && path[seg_start + 1u] == '.') return PC_HW_E_PROTO;
+            seg_start = i + 1u;
+        }
+    }
+    return PC_HW_OK;
+}
+
+static inline int pc_bridge_validate_mime(const uint8_t *mime, uint32_t len) {
+    if (!mime || len < 3u || len > PC_BRIDGE_MAX_MIME_BYTES) return PC_HW_E_PROTO;
+    int slashes = 0;
+    uint32_t slash_pos = 0u;
+    for (uint32_t i = 0u; i < len; i++) {
+        uint8_t c = mime[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-' || c == '/';
+        if (!ok) return PC_HW_E_PROTO;
+        if (c == '/') {
+            slashes++;
+            slash_pos = i;
+        }
+    }
+    if (slashes != 1 || slash_pos == 0u || slash_pos + 1u >= len) return PC_HW_E_PROTO;
+    return PC_HW_OK;
+}
+
+static inline int pc_bridge_validate_intent(const pc_bridge_intent_t *req,
+                                            const uint8_t *payload,
+                                            uint32_t payload_len) {
+    if (!req || req->flags != 0u || req->session_id > PC_BRIDGE_MAX_SESSIONS) return PC_HW_E_PROTO;
+    if (req->uri_len > PC_BRIDGE_MAX_URI_BYTES || req->mime_len > PC_BRIDGE_MAX_MIME_BYTES) {
+        return PC_HW_E_SIZE;
+    }
+    if (payload_len != (uint32_t)sizeof(*req) + req->uri_len + req->mime_len) return PC_HW_E_SIZE;
+    if (!payload) return PC_HW_E_PROTO;
+    if (req->kind == PC_BRIDGE_KIND_OPEN_URI) {
+        if (req->mime_len != 0u) return PC_HW_E_PROTO;
+        return pc_bridge_validate_open_uri(payload, req->uri_len);
+    }
+    if (req->kind == PC_BRIDGE_KIND_SHARE_FILE) {
+        int prc = pc_bridge_validate_share_path(payload, req->uri_len);
+        if (prc != PC_HW_OK) return prc;
+        return pc_bridge_validate_mime(payload + req->uri_len, req->mime_len);
+    }
+    return PC_HW_E_UNSUPPORTED;
 }
 
 #endif
