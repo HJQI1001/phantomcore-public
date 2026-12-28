@@ -16,7 +16,7 @@
 | `AC-01`~`AC-05` 基础冒烟 | **PASS** | Guest 就绪（`rootfs gate pass: elf64=929 elf32=52 warn=4`）；`t_vpid 1000/1000`；各冒烟项通过 |
 | `AC-06` 上屏 | **PASS** | 60.0s 窗口 1790 帧（`seq 1→1800`），`avg 29.83fps`，`min_1s 28`，`max_gap 58.7ms`，`crc_bad=0`，`seq` 严格递增；本机连续运行 209.2s（6221 帧）无崩溃，`t0.png` ≠ `t10.png` |
 | `AC-07` 冷启动 | **PASS** | 20/20 轮全 `OK`，各轮 `nonce` 互不相同，启动约 5.3–6.1s（上限 30s） |
-| `AC-207` GLES 兜底上屏 60s | **PASS** | `backend=gles`、`software_renderer=false`、`zero_copy=true`、`crc_bad=0`；连续 60.0s：1788 帧、`seq 1→1801`、`avg 29.78fps`（≥24 ✅）、`min_1s 28`（≥18 ✅）、`max_gap 66.3ms`（≤500ms ✅）、`crc_sampled 60 / crc_bad 0`；3 张截图哈希互异（见 §5） |
+| `AC-207` GLES 兜底上屏 60s | **PASS** | `backend=gles`、`software_renderer=false`、`zero_copy=true`、`crc_bad=0`；**丢首 2s 预热后取连续 60.0s 窗口**：1793 帧（`seq 271→2072`，含丢帧）、`avg 29.88fps`（≥24 ✅）、`min_1s 28`（≥18 ✅）、`max_gap 101.0ms`（≤500ms ✅）、`crc_sampled 60 / crc_bad 0`；3 张截图哈希互异；测试全程媒体音量 0（静音）（见 §5） |
 | `AC-209` 音频 | **PASS** | `720000/720000` 帧，`xrun=0`，`underrun=0`；`STREAM_MUSIC` 音量抬至 20（非静音）时 `audio_flinger` 见活动 Track（Client `21342/10238`、`SRate=48000`、`AUDIO_DEVICE_OUT_SPEAKER`、`Underruns=0`）→ 宿主实际出声（见 §7） |
 | `AC-209` 传感器 | **PASS** | accel `total=3211 win=2887 mean_hz=102.91 max_gap=9.95ms overrun=0`；gyro `total=3248 win=2928 mean_hz=102.91 max_gap=9.77ms overrun=0` |
 | `AC-209` 触控 | **PASS** | 5 点按（四角+中心）+ 5 滑动：`events=140`（DOWN 10 / MOVE 120 / UP 10）、`fd delta=0`、宿主与 Guest 记录 140/140 逐行一致、映射误差 <1px |
@@ -71,22 +71,27 @@ Guest rootfs 已推送、`gsh` 通道正常，guest 就绪（`rootfs gate pass: 
 
 ## 5. `AC-06` 上屏 & `AC-207` GLES 兜底 60s —— **PASS**
 
-### 5.1 `AC-207`（GLES 兜底上屏，`pc_gfxdemo --sec 60 --fps 30`，`backend=gles`）
+### 5.1 `AC-207`（GLES 兜底上屏，`pc_gfxdemo --sec 66 --fps 30 --backend gles`，静音）
 
-`evidence/AC-207/`（`frames.csv`、`gpu_backend.json`、`gfxdemo_start.txt`、`t0.png`/`t20.png`/`t40.png`）：
+`evidence/AC-207/`（`frames.csv`、`gpu_backend.json`、`gfxdemo_start.txt`、`t0.png`/`t20.png`/`t40.png`、`volume_before.txt`/`volume_after.txt`）：
+
+实测：2026-12-28 22:03（UTC+8）在 DEV-C 上重跑，`pc_gfxdemo --sec 66`，丢首 2s 预热后取连续 60s 窗口，满足 `PHASE2_ARCH.md` §AC-207「丢首 2 秒后取连续 60 秒」口径。**测试前/后 `STREAM_MUSIC` 音量均为 0（静音），无外放。**
 
 | 指标 | 实测 | `AC-207` DEV-C 门槛 | 判定 |
 | :--- | :--- | :--- | :--- |
 | `backend` / `software_renderer` / `zero_copy` | `gles` / `false` / `true` | GLES 兜底、非 CPU 软渲染 | ✅ |
-| 帧数 / `seq` | 1788 帧，`seq 1→1801`（`last_seq=1801`，含丢帧） | — | — |
-| 连续窗口 | `60.0s`（`guest_mono` 首末样本跨度 60.00s） | 连续 60 秒 | ✅ |
-| `avg_fps` | `29.78`（进程侧 `avg_fps=30.02`、`elapsed_ms=60003.0`） | ≥ 24 | ✅ |
+| 运行时长 / `seq` | 66.0s，1972 帧，`seq 211→2191`（含丢帧；`seq 1→210` 为启动时 gpu_slot 预热帧，不计入） | — | — |
+| 预热丢弃 | 首 2.0s（60 帧：`seq 211→270`） | 丢首 2 秒 | ✅ |
+| 60s 窗口 | `seq 271→2072`，1793 帧，`host_mono` 跨度 59.97s / `guest_mono` 60.03s | 连续 60 秒 | ✅ |
+| `avg_fps` | `29.88`（60 个 1s 窗口平均；进程侧 `avg_fps=30.01`、`elapsed_ms=66002.9`） | ≥ 24 | ✅ |
 | `min_1s_fps` | `28` | 任一 1s ≥ 18 | ✅ |
-| `max_gap_ms` | `66.3` | ≤ 500ms | ✅ |
-| `crc_sampled` / `crc_bad` | `60` / `0` | 无花屏（`crc_bad=0`） | ✅ |
-| 截图哈希（t0/t20/t40） | `11102431…` / `b99101c6…` / `cdc4fce7…` 互不相同 | 画面持续推进 | ✅ |
+| `max_gap_ms` | `101.0`（`host_mono`）/ `54.7`（`guest_mono`） | ≤ 500ms | ✅ |
+| `crc_sampled` / `crc_bad` | 窗口内 `60` / `0`（全程 66 / 0） | 无花屏（`crc_bad=0`） | ✅ |
+| 截图哈希（t0/t20/t40） | `515c2f2c…` / `0b3f39f7…` / `dc459503…` 互不相同 | 画面持续推进 | ✅ |
 
-`gpu_backend.json` 同时记录 `frames_presented=1788`、`crc_sampled=60`、`crc_bad=0`、`pace_clamped_hz=30`、`sink_mode=display`。
+`gpu_backend.json`：`backend=gles`、`frames_presented=2182`、`crc_sampled=73`、`crc_bad=0`、`pace_clamped_hz=30`、`sink_mode=display`、`software_renderer=false`。
+
+> 说明：上一版（`d62c02a`）的 §5.1 引用的是 60s 整段运行（丢 2s 后仅剩 57.9s，未满 60s）；本次为按 ≥62s 口径的干净重跑，证据已替换为 `evidence/AC-207/`，旧的 60s 整段证据不再作为 AC-207 判定依据。
 
 ### 5.2 `AC-06`（默认 `auto` 选 `gles` 上屏）
 
