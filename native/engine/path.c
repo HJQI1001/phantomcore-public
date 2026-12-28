@@ -12,6 +12,8 @@
 #include <linux/magic.h>
 #include <asm/statfs.h>  /* 内核 ABI 的 struct statfs */
 #include "raw.h"
+#include "pc/pc_proc_sanitize.h"
+#include "pc/pc_net_filter.h"
 
 #define PC_AT_FDCWD (-100)
 #define PC_AT_SYMLINK_NOFOLLOW 0x100
@@ -314,6 +316,11 @@ static int classify(const char *g);
 static void fix_stat(struct stat *st, const char *guest) {
     st->st_uid = 0;
     st->st_gid = 0;
+    if (guest && guest[0] == '/') {
+        uint32_t dmaj = 0u, dmin = 0u;
+        pc_proc_virtual_dev(guest, &dmaj, &dmin);
+        st->st_dev = (dev_t)pc_proc_makedev(dmaj, dmin);
+    }
     if (guest && classify(guest) == PC_PK_ROOT) {
         uint32_t uid = st->st_uid, gid = st->st_gid, mode = st->st_mode;
         uint64_t rdev = (uint64_t)st->st_rdev;
@@ -347,6 +354,7 @@ static unsigned vdev_minor(int kind) { return kind == PC_PK_BINDER ? 55 : 56; }
 
 static long vdev_stat(int kind, struct stat *st) {
     memset(st, 0, sizeof *st);
+    st->st_dev = (dev_t)pc_proc_makedev(0u, 15u); /* 与虚拟挂载表 /dev (0:15) 一致 */
     st->st_mode = S_IFCHR | 0666;
     st->st_nlink = 1;
     st->st_rdev = (10u << 8) | vdev_minor(kind);
@@ -357,6 +365,8 @@ static long vdev_stat(int kind, struct stat *st) {
 static long vdev_statx(int kind, struct statx *sx) {
     memset(sx, 0, sizeof *sx);
     sx->stx_mask = STATX_BASIC_STATS;
+    sx->stx_dev_major = 0u;
+    sx->stx_dev_minor = 15u; /* 与虚拟挂载表 /dev (0:15) 一致 */
     sx->stx_blksize = 4096; /* PC_ALLOW:同上 */
     sx->stx_mode = S_IFCHR | 0666;
     sx->stx_nlink = 1;
@@ -381,6 +391,8 @@ static int selinux_known(const char *g) {
 static int is_synth_proc(const char *g);
 
 long pc_sys_openat(long dirfd, const char *path, long flags, long mode) {
+    /* Android 下 /proc/net 指向 self/net，解析前先拦截受限网络表确保稳定返回 -EACCES */
+    if (path && pc_proc_is_net_restricted(path)) return -EACCES;
     pc_pathbuf_t *pb = pc_buf_get();
     int kind, r;
     int follow = !((flags & O_NOFOLLOW) || ((flags & O_CREAT) && (flags & O_EXCL)));
@@ -445,14 +457,19 @@ long pc_path_syscall(long nr, const uint64_t a[6]) {
         if (!st) return -EFAULT;
         if ((flags & PC_AT_EMPTY_PATH) && a[1] && ((const char *)a[1])[0] == 0)
             return do_fstat_fd((long)a[0], st, flags & AT_SYMLINK_NOFOLLOW);
+        if (a[1] && pc_proc_is_net_restricted((const char *)a[1])) return -EACCES;
         pb = pc_buf_get();
         r = pc_path_resolve((long)a[0], (const char *)a[1], !(flags & AT_SYMLINK_NOFOLLOW), pb, &kind);
         if (r == 0 && is_vdev(kind)) {
             r = vdev_stat(kind, st);
+        } else if (r == 0 && kind == PC_PK_PROC && pc_proc_is_net_restricted(pb->a)) {
+            r = -EACCES;
         } else if (r == 0) {
             if (kind == PC_PK_PROC) pc_proc_open_stat_prepare(pb);
             r = pc_sys4(__NR_newfstatat, PC_AT_FDCWD, pb->b, st, AT_SYMLINK_NOFOLLOW);
-            if (r == 0) {
+            if (r < 0 && kind == PC_PK_PROC && pc_proc_is_synth_global(pb->a)) {
+                r = pc_proc_synth_global_stat(pb->a, st);
+            } else if (r == 0) {
                 fix_stat(st, pb->a);
                 if (kind == PC_PK_PROC) pc_proc_fix_stat(pb->a, &st->st_uid, &st->st_gid);
             }
@@ -473,21 +490,36 @@ long pc_path_syscall(long nr, const uint64_t a[6]) {
             } else {
                 kind = -1;
             }
+        } else if (a[1] && pc_proc_is_net_restricted((const char *)a[1])) {
+            pc_buf_put(pb);
+            return -EACCES;
         } else {
             r = pc_path_resolve((long)a[0], (const char *)a[1], !(flags & AT_SYMLINK_NOFOLLOW), pb, &kind);
             if (r == 0 && is_vdev(kind)) {
                 is_v = 1;
                 r = a[4] ? vdev_statx(kind, (struct statx *)a[4]) : -EFAULT;
+            } else if (r == 0 && kind == PC_PK_PROC && pc_proc_is_net_restricted(pb->a)) {
+                r = -EACCES;
             } else if (r == 0) {
                 if (kind == PC_PK_PROC) pc_proc_open_stat_prepare(pb);
                 r = pc_sys5(__NR_statx, PC_AT_FDCWD, pb->b, (flags & ~PC_AT_EMPTY_PATH) | AT_SYMLINK_NOFOLLOW,
                             a[3], a[4]);
+                if (r < 0 && kind == PC_PK_PROC && pc_proc_is_synth_global(pb->a)) {
+                    is_v = 1;
+                    r = a[4] ? pc_proc_synth_global_statx(pb->a, (struct statx *)a[4]) : -EFAULT;
+                }
             }
         }
         if (r == 0 && !is_v && a[4]) {
             struct statx *sx = (struct statx *)a[4];
             sx->stx_uid = 0;
             sx->stx_gid = 0;
+            if (pb->a[0] == '/') {
+                uint32_t dmaj = 0u, dmin = 0u;
+                pc_proc_virtual_dev(pb->a, &dmaj, &dmin);
+                sx->stx_dev_major = dmaj;
+                sx->stx_dev_minor = dmin;
+            }
             if (kind == PC_PK_ROOT) {
                 pc_meta_apply_statx(pb->a, sx);
             }
@@ -792,6 +824,11 @@ struct pc_sockaddr_un { uint16_t family; char path[108]; };
 long pc_sys_socketaddr(long nr, const uint64_t a[6]) {
     const struct pc_sockaddr_un *sa = (const void *)a[1];
     size_t len = (uint32_t)a[2]; /* socklen_t 是 32 位 */
+    /* Guest 内严禁绑定 adb 调试端口（5037 / 5555） */
+    if (nr == PC_NR_bind && sa && len >= 4) {
+        pc_netlink_policy_t pol = pc_net_default_policy();
+        if (pc_net_is_blocked_bind_addr(sa, len, &pol)) return -EACCES;
+    }
     if (!sa || len < 3 || sa->family != 1 /* AF_UNIX */ || sa->path[0] != '/')
         return pc_sys3(nr, a[0], a[1], a[2]); /* 抽象命名空间或非 UNIX：直通 */
     pc_pathbuf_t *pb = pc_buf_get();

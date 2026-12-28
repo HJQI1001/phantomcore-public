@@ -28,7 +28,24 @@ if(ANDROID)
   endif()
 endif()
 
-set(PC_INC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# 编译期多态头文件生成（置于构建目录，不入库；与 Gradle BuildConfig 共用 PC_POLY_SEED）
+set(PC_POLY_SEED "" CACHE STRING "Build polymorphism seed")
+set(PC_POLY_DIR "${CMAKE_BINARY_DIR}/generated")
+set(PC_POLY_HEADER "${PC_POLY_DIR}/pc_build_poly.h")
+set(PC_POLY_MANIFEST "${PC_POLY_DIR}/poly_manifest.json")
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+execute_process(
+  COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/../tools/gen_poly_header.py"
+          --seed "${PC_POLY_SEED}"
+          --out-header "${PC_POLY_HEADER}"
+          --out-json "${PC_POLY_MANIFEST}"
+  RESULT_VARIABLE PC_POLY_RC
+)
+if(NOT PC_POLY_RC EQUAL 0)
+  message(FATAL_ERROR "gen_poly_header.py failed with code ${PC_POLY_RC}")
+endif()
+
+set(PC_INC ${CMAKE_CURRENT_SOURCE_DIR}/include ${PC_POLY_DIR})
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/exe_as_lib.cmake)
 

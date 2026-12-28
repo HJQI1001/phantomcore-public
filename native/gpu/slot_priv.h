@@ -38,6 +38,7 @@ typedef struct pc_slot_gles {
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC fn_tex_img;
     PFNEGLCREATESYNCKHRPROC fn_create_sync;
     PFNEGLDESTROYSYNCKHRPROC fn_destroy_sync;
+    PFNEGLWAITSYNCKHRPROC fn_wait_sync;
     PFNEGLDUPNATIVEFENCEFDANDROIDPROC fn_dup_fence;
     int has_native_fence;
     int software_renderer;
@@ -45,13 +46,15 @@ typedef struct pc_slot_gles {
     uint32_t width;
     uint32_t height;
     pc_ahb_slot_t slots[PC_GPU_SLOTS];
+    uint32_t next_slot;
     uint32_t crc_table[256];
 } pc_slot_gles_t;
 
 int slot_ahb_init_pool(pc_slot_gles_t *g, uint32_t w, uint32_t h);
 int slot_ahb_init_pool_raw(pc_slot_gles_t *g, uint32_t w, uint32_t h);
 void slot_ahb_destroy_pool(pc_slot_gles_t *g);
-int slot_ahb_acquire_free(pc_slot_gles_t *g, uint32_t *out_slot);
+int slot_ahb_acquire_free(pc_slot_gles_t *g, uint32_t *out_slot,
+                          int use_gpu_fence_wait, uint64_t *out_fence_wait_us);
 int slot_ahb_inflight_count(const pc_slot_gles_t *g);
 void slot_ahb_reset_sent(pc_slot_gles_t *g);
 void slot_ahb_reset_inflight(pc_slot_gles_t *g);

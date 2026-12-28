@@ -1,0 +1,17 @@
+{
+  "schema": "pc-mem-tier-v1",
+  "schema_version": 1,
+  "license": "MIT",
+  "id": "low_6g",
+  "name": "Low Memory Tier (<= 6GB RAM)",
+  "ram_min_mb": 0,
+  "ram_max_mb": 6144,
+  "freeze_idle_sec": 15,
+  "offscreen_max_bg_hz": 1,
+  "max_fusion_sessions": 2,
+  "gpu_target_hz_cap": 60,
+  "gpu_ahb_slots": 3,
+  "art_heap_max_mb": 256,
+  "prealloc_16k_pool": false,
+  "reference_device": "DEV-C (OPPO R11, 6GB)"
+}

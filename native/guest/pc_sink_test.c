@@ -9,7 +9,7 @@
 #include "guest_common.h"
 #include "pc/pc_gpu.h"
 
-#define PC_GPU_SOCK_PATH "/dev/socket/pc_gpu"
+#define PC_GPU_SOCK_PATH "/dev/socket/" PC_POLY_SOCK_GPU
 
 static int g_pass, g_fail;
 

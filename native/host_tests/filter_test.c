@@ -64,6 +64,17 @@ int main(void) {
         {"getpid", 172, 1, 0,0,0, T}, {"getegid", 177, 1, 0,0,0, T}, {"gettid", 178, 1, 0,0,0, T}, {"sysinfo 179", 179, 1, 0,0,0, A},
         {"xattr 5", 5, 1,0,0,0, T}, {"xattr 16", 16, 1,0,0,0, T}, {"nr 4", 4, 1,0,0,0, A},
         {"setuid", 146, 1,0,0,0, T}, {"times 153", 153, 1,0,0,0, A}, {"rt_sigreturn", 139, 1,0,0,0, A}, {"rt_sigaction", 134, 1,0,0,0, T},
+        {"uname", PC_NR_uname, 1, 0,0,0, T}, {"uname in tramp", PC_NR_uname, LO+32, 0,0,0, A},
+        {"socket netlink route", PC_NR_socket, 1, 16, 2, 0, T},
+        {"socket tcp allow", PC_NR_socket, 1, 2, 1, 0, A},
+        {"socket netlink uevent allow", PC_NR_socket, 1, 16, 2, 15, A},
+        {"socket netlink in tramp", PC_NR_socket, LO+32, 16, 2, 0, A},
+        {"getsockopt peercred", PC_NR_getsockopt, 1, 3, 1, 17, T},
+        {"getsockopt so_error allow", PC_NR_getsockopt, 1, 3, 1, 4, A},
+        {"getsockopt in tramp", PC_NR_getsockopt, LO+32, 3, 1, 17, A},
+        {"recvfrom", PC_NR_recvfrom, 1, 3, 0, 0, T},
+        {"recvmsg", PC_NR_recvmsg, 1, 3, 0, 0, T},
+        {"recvmsg in tramp", PC_NR_recvmsg, LO+32, 3, 0, 0, A},
     };
     int fail = 0, total = (int)(sizeof c / sizeof c[0]);
     for (int i = 0; i < total; i++) {
@@ -71,6 +82,7 @@ int main(void) {
         d.nr = c[i].nr; d.arch = AUDIT_ARCH_AARCH64; d.instruction_pointer = c[i].ip;
         d.args[0] = c[i].a0; d.args[1] = c[i].a1; d.args[3] = c[i].a3;
         if (c[i].nr == PC_NR_fcntl) d.args[2] = c[i].a3;
+        if (c[i].nr == PC_NR_socket || c[i].nr == PC_NR_getsockopt) d.args[2] = c[i].a3;
         uint32_t got = run(f, n, &d);
         if (got != c[i].want) { printf("FAIL %s got=%08x want=%08x\n", c[i].name, got, c[i].want); fail++; }
     }

@@ -12,7 +12,7 @@
 #include "guest_common.h"
 #include "pc/pc_gpu.h"
 
-#define PC_GPU_SOCK_PATH "/dev/socket/pc_gpu"
+#define PC_GPU_SOCK_PATH "/dev/socket/" PC_POLY_SOCK_GPU
 #define PC_KQ_SOCK_PATH  "/dev/socket/kumquat-gpu-0"
 #define PC_VK_ICD_PATH   "/data/local/tmp/libvulkan_gfxstream.so"
 

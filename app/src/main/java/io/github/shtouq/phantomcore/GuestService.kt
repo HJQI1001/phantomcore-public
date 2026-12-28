@@ -156,8 +156,8 @@ class GuestService : Service() {
         slotConn = conn
         slotBinder = b
         // 等待监听 socket 就绪（vk 模式额外等待 kumquat-gpu-0 就绪，最多 5 秒）
-        val gpuSock = File(filesDir, "run/gs/pc_gpu")
-        val outSock = File(filesDir, "run/gpu_out.sock")
+        val gpuSock = File(filesDir, "run/gs/${BuildConfig.PC_SOCK_GPU}")
+        val outSock = File(filesDir, "run/${BuildConfig.PC_SOCK_GPU_OUT}")
         val kqSock = File(filesDir, "run/gs/kumquat-gpu-0")
         val waitMs = if (backend == "vk") 5000L else 3000L
         val deadline = System.currentTimeMillis() + waitMs
@@ -242,7 +242,7 @@ class GuestService : Service() {
         }
         hwConn = conn
         hwBinder = b
-        val hwSock = File(filesDir, "run/gs/pc_hw")
+        val hwSock = File(filesDir, "run/gs/${BuildConfig.PC_SOCK_HW}")
         val deadline = System.currentTimeMillis() + 3000L
         while (System.currentTimeMillis() < deadline) {
             if (hwSock.exists()) return true
@@ -273,13 +273,28 @@ class GuestService : Service() {
         hwConn = null
     }
 
-    /** 清理上一会话残留的 GPU 会话与 socket，防止冷启时 Surface 误连旧端点 */
+    /** 清理上一会话与旧多态种子残留的 GPU/HW 会话与 socket，防止升级或冷启误连旧端点 */
     private fun clearGpuRunFiles() {
         try { File(filesDir, "run/gpu_session.txt").delete() } catch (_: Throwable) {}
-        try { File(filesDir, "run/gpu_out.sock").delete() } catch (_: Throwable) {}
-        try { File(filesDir, "run/gs/pc_gpu").delete() } catch (_: Throwable) {}
+        try { File(filesDir, "run/${BuildConfig.PC_SOCK_GPU_OUT}").delete() } catch (_: Throwable) {}
+        try { File(filesDir, "run/gs/${BuildConfig.PC_SOCK_GPU}").delete() } catch (_: Throwable) {}
         try { File(filesDir, "run/gs/kumquat-gpu-0").delete() } catch (_: Throwable) {}
-        try { File(filesDir, "run/gs/pc_hw").delete() } catch (_: Throwable) {}
+        try { File(filesDir, "run/gs/${BuildConfig.PC_SOCK_HW}").delete() } catch (_: Throwable) {}
+        // Unix Socket 不是普通文件（isFile 为 false），仅用 !isDirectory 并严格限定文件名范围，绝不触碰 logdw
+        try {
+            File(filesDir, "run").listFiles()?.forEach { f ->
+                if (!f.isDirectory && f.name.endsWith(".sock")) f.delete()
+            }
+        } catch (_: Throwable) {}
+        try {
+            val polyGsSock = Regex("^[gh]_[0-9a-f]{8}$")
+            File(filesDir, "run/gs").listFiles()?.forEach { f ->
+                val n = f.name
+                if (!f.isDirectory && (n == "pc_gpu" || n == "pc_hw" || polyGsSock.matches(n))) {
+                    f.delete()
+                }
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun startGuest(forceExtra: String, crashExtra: String, backendExtra: String) {

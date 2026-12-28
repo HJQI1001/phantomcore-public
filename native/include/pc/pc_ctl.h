@@ -2,7 +2,8 @@
 #ifndef PC_CTL_H
 #define PC_CTL_H
 #include <stdint.h>
-/* 监督进程控制 socket: files/run/ctl.sock (SOCK_SEQPACKET, 0600, 校验 SO_PEERCRED uid==自身) */
+#include "pc_poly.h"
+/* 监督进程控制 socket: files/run/<PC_POLY_SOCK_CTL> (SOCK_SEQPACKET, 0600, 校验 SO_PEERCRED uid==自身) */
 enum pc_ctl_cmd {
     PC_CTL_START = 1, PC_CTL_STOP, PC_CTL_STATUS,
     PC_CTL_GET_FB,          /* 应答附 SCM_RIGHTS(fb memfd) */
@@ -20,5 +21,5 @@ enum pc_ctl_cmd {
     PC_CTL_FUSION_SESSION = 17 /* M4-1a：融合会话注册表 CRUD 与单一前台 DISPLAY 租约 */
 };
 typedef struct pc_ctl_hdr { uint32_t magic; uint16_t version, cmd; uint32_t len; int32_t status; } pc_ctl_hdr_t;
-#define PC_CTL_MAGIC 0x4C544350u /* "PCTL" */
+#define PC_CTL_MAGIC PC_POLY_CTL_MAGIC /* 运行时多态控制通道魔数 */
 #endif

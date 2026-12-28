@@ -11,6 +11,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "guest_common.h"
+#include "pc/pc_poly.h"
 
 static pid_t spawn(char *const argv[], char *const envp[]) {
     pid_t p = fork();
@@ -30,7 +31,7 @@ int main(int argc, char **argv) {
 
     /* dumpsys pc.test 要带本次启动的 nonce，服务进程也需要这个环境变量 */
     static char nonce_env[64];
-    snprintf(nonce_env, sizeof nonce_env, "PC_NONCE=%s", nonce);
+    snprintf(nonce_env, sizeof nonce_env, PC_POLY_ENV_NONCE "=%s", nonce);
     char *envp[] = {
         "PATH=/system/bin:/system/xbin",
         "HOME=/data/local/tmp",
@@ -82,7 +83,7 @@ int main(int argc, char **argv) {
         if (sh == 0) {
             char ps1[64];
             snprintf(ps1, sizeof ps1, "PC_READY nonce=%s", nonce);
-            setenv("PC_NONCE", nonce, 1);
+            setenv(PC_POLY_ENV_NONCE, nonce, 1);
             char *av[] = { "/system/bin/sh", 0 };
             /* 就绪行先输出，再进入交互式读取 stdin */
             printf("%s\n", ps1);

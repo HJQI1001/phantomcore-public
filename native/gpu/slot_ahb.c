@@ -3,11 +3,18 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include "pc/pc_gfx.h"
 #include "slot_priv.h"
 
 #define TAG "PC_GPU_AHB"
+
+static uint64_t slot_mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 
 static uint32_t crc32_update(const uint32_t table[256], uint32_t c, const uint8_t *p, size_t n) {
     for (size_t i = 0; i < n; i++) {
@@ -172,22 +179,76 @@ int slot_ahb_inflight_count(const pc_slot_gles_t *g) {
     return n;
 }
 
-int slot_ahb_acquire_free(pc_slot_gles_t *g, uint32_t *out_slot) {
+/* 轮转优先挑选已就绪空闲槽；GLES 路径用 eglWaitSyncKHR 交由 GPU 等待 release fence，失败或 VK 回落有界 poll */
+int slot_ahb_acquire_free(pc_slot_gles_t *g, uint32_t *out_slot,
+                          int use_gpu_fence_wait, uint64_t *out_fence_wait_us) {
     if (!g || !out_slot) return -1;
+    if (out_fence_wait_us) *out_fence_wait_us = 0;
     if (slot_ahb_inflight_count(g) >= (int)PC_GPU_MAX_INFLIGHT) return -1;
-    for (uint32_t i = 0; i < PC_GPU_SLOTS; i++) {
-        pc_ahb_slot_t *s = &g->slots[i];
+
+    uint32_t start = g->next_slot % PC_GPU_SLOTS;
+    uint32_t chosen = PC_GPU_SLOTS;
+    for (uint32_t step = 0; step < PC_GPU_SLOTS; step++) {
+        uint32_t idx = (start + step) % PC_GPU_SLOTS;
+        pc_ahb_slot_t *s = &g->slots[idx];
         if (s->in_flight) continue;
-        if (s->release_fence >= 0) {
+        if (s->release_fence < 0) {
+            chosen = idx;
+            break;
+        }
+        struct pollfd pfd = { .fd = s->release_fence, .events = POLLIN, .revents = 0 };
+        int pr = poll(&pfd, 1, 0);
+        if (pr > 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            close(s->release_fence);
+            s->release_fence = -1;
+            chosen = idx;
+            break;
+        }
+    }
+
+    if (chosen >= PC_GPU_SLOTS) {
+        for (uint32_t step = 0; step < PC_GPU_SLOTS; step++) {
+            uint32_t idx = (start + step) % PC_GPU_SLOTS;
+            if (!g->slots[idx].in_flight) {
+                chosen = idx;
+                break;
+            }
+        }
+    }
+    if (chosen >= PC_GPU_SLOTS) return -1;
+
+    pc_ahb_slot_t *s = &g->slots[chosen];
+    if (s->release_fence >= 0) {
+        uint64_t t0 = slot_mono_ns();
+        int waited_gpu = 0;
+        if (use_gpu_fence_wait && g->has_native_fence && g->fn_wait_sync &&
+            g->dpy != EGL_NO_DISPLAY && g->ctx != EGL_NO_CONTEXT && g->pbuf != EGL_NO_SURFACE) {
+            if (eglGetCurrentContext() == g->ctx || eglMakeCurrent(g->dpy, g->pbuf, g->pbuf, g->ctx)) {
+                EGLint sa_attr[] = { EGL_SYNC_NATIVE_FENCE_FD_ANDROID, s->release_fence, EGL_NONE };
+                EGLSyncKHR sync = g->fn_create_sync(g->dpy, EGL_SYNC_NATIVE_FENCE_ANDROID, sa_attr);
+                if (sync != EGL_NO_SYNC_KHR) {
+                    /* sync 已接管 fd 所有权，立即置 -1 防止重复 close */
+                    s->release_fence = -1;
+                    g->fn_wait_sync(g->dpy, sync, 0);
+                    g->fn_destroy_sync(g->dpy, sync);
+                    waited_gpu = 1;
+                }
+            }
+        }
+        if (!waited_gpu && s->release_fence >= 0) {
             struct pollfd pfd = { .fd = s->release_fence, .events = POLLIN, .revents = 0 };
-            (void)poll(&pfd, 1, 50);
+            (void)poll(&pfd, 1, 16);
             close(s->release_fence);
             s->release_fence = -1;
         }
-        *out_slot = i;
-        return 0;
+        if (out_fence_wait_us) {
+            *out_fence_wait_us = (slot_mono_ns() - t0) / 1000ull;
+        }
     }
-    return -1;
+
+    g->next_slot = (chosen + 1u) % PC_GPU_SLOTS;
+    *out_slot = chosen;
+    return 0;
 }
 
 void slot_ahb_reset_sent(pc_slot_gles_t *g) {

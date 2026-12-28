@@ -81,6 +81,7 @@ typedef struct ahb_gfx {
     uint64_t frames;
     uint64_t last_seq;
     uint64_t flushed_seq;
+    uint32_t csv_unflushed;
     uint64_t ahb_received;
     uint64_t crc_sampled;
     uint64_t crc_bad;
@@ -655,6 +656,10 @@ Java_io_github_shtouq_phantomcore_GuestSurfaceView_nativeRenderAhbFrame(JNIEnv *
     struct pollfd pfd = { .fd = g->sock_fd, .events = POLLIN, .revents = 0 };
     int pr = poll(&pfd, 1, 20);
     if (pr == 0) {
+        if (g->csv && g->csv_unflushed > 0u) {
+            fflush(g->csv);
+            g->csv_unflushed = 0u;
+        }
         if (g->last_seq != g->flushed_seq) {
             write_backend_json_ahb(g, 1);
         }
@@ -779,7 +784,10 @@ Java_io_github_shtouq_phantomcore_GuestSurfaceView_nativeRenderAhbFrame(JNIEnv *
         return -1;
     }
 
-    eglMakeCurrent(g->dpy, g->surf, g->surf, g->ctx);
+    /* 仅在当前线程未绑定目标上下文时切换，降低高刷渲染每帧开销 */
+    if (eglGetCurrentContext() != g->ctx) {
+        eglMakeCurrent(g->dpy, g->surf, g->surf, g->ctx);
+    }
 
     int crc_ok = -1;
     if (of.frame.crc32 != 0) {
@@ -837,7 +845,11 @@ Java_io_github_shtouq_phantomcore_GuestSurfaceView_nativeRenderAhbFrame(JNIEnv *
         if (g->csv) {
             fprintf(g->csv, "%llu,%llu,%llu,%d\n", (unsigned long long)seq,
                     (unsigned long long)of.frame.guest_mono_ns, (unsigned long long)mono_ns(), crc_ok);
-            fflush(g->csv);
+            g->csv_unflushed++;
+            if (g->csv_unflushed >= 30u || crc_ok >= 0) {
+                fflush(g->csv);
+                g->csv_unflushed = 0u;
+            }
         }
     }
     g->last_seq = seq;
@@ -896,6 +908,10 @@ Java_io_github_shtouq_phantomcore_GuestSurfaceView_nativeDestroyAhb(JNIEnv *env,
     eglTerminate(g->dpy);
     if (g->win) ANativeWindow_release(g->win);
     if (g->sock_fd >= 0) close(g->sock_fd);
-    if (g->csv) fclose(g->csv);
+    if (g->csv) {
+        fflush(g->csv);
+        g->csv_unflushed = 0u;
+        fclose(g->csv);
+    }
     free(g);
 }

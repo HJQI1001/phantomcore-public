@@ -166,7 +166,7 @@ class GuestSurfaceView @JvmOverloads constructor(
         running = true
         thread = Thread {
             val csvPath = "$files/diag/frames.csv"
-            val outSock = "$files/run/gpu_out.sock"
+            val outSock = "$files/run/${BuildConfig.PC_SOCK_GPU_OUT}"
 
             // 外层重连循环：socket 断开或 :gpu_slot 重启时自动重新读取 gpu_session.txt
             while (running) {

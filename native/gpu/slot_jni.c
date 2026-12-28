@@ -44,9 +44,14 @@ typedef struct slot_server {
     uint64_t frames_sent;
     uint64_t frames_dropped;
     uint64_t ahb_handles_sent;
+    uint64_t max_acquire_wait_us;
+    uint64_t max_render_us;
+    uint64_t max_fence_wait_us;
+    uint64_t max_send_us;
     uint32_t cur_slot;
     int has_cur_slot;
     int cur_slot_dirty;
+    int cur_slot_dropped;
     char gpu_sock_path[256];
     char kumquat_sock_path[256];
     char out_sock_path[256];
@@ -99,6 +104,10 @@ static uint64_t now_mono_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void update_max_u64(uint64_t *dst, uint64_t v) {
+    if (v > *dst) *dst = v;
 }
 
 static int verify_peer_uid(int fd) {
@@ -174,7 +183,7 @@ static int send_pkt(int fd, uint16_t type, uint32_t seq, int32_t status,
     return n >= (ssize_t)sizeof h ? 0 : -1;
 }
 
-static ssize_t recv_pkt(int fd, pc_gpu_hdr_t *h, void *buf, uint32_t cap, int *out_fd) {
+static ssize_t recv_pkt_flags(int fd, pc_gpu_hdr_t *h, void *buf, uint32_t cap, int *out_fd, int extra_flags) {
     if (out_fd) *out_fd = -1;
     struct iovec iov[2];
     iov[0].iov_base = h;
@@ -190,7 +199,7 @@ static ssize_t recv_pkt(int fd, pc_gpu_hdr_t *h, void *buf, uint32_t cap, int *o
     msg.msg_control = cbuf;
     msg.msg_controllen = sizeof cbuf;
 
-    ssize_t n = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
+    ssize_t n = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC | extra_flags);
     if (n <= 0) return n;
     for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
         if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS && cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
@@ -204,6 +213,10 @@ static ssize_t recv_pkt(int fd, pc_gpu_hdr_t *h, void *buf, uint32_t cap, int *o
         }
     }
     return n;
+}
+
+static ssize_t recv_pkt(int fd, pc_gpu_hdr_t *h, void *buf, uint32_t cap, int *out_fd) {
+    return recv_pkt_flags(fd, h, buf, cap, out_fd, 0);
 }
 
 /* 从宿主 JSON 文件中提取整数或布尔键值（简化只读解析） */
@@ -297,6 +310,10 @@ static void write_stats(slot_server_t *s, int force) {
             "  \"frames_sent\": %llu,\n"
             "  \"frames_dropped\": %llu,\n"
             "  \"ahb_handles_sent\": %llu,\n"
+            "  \"max_acquire_wait_us\": %llu,\n"
+            "  \"max_render_us\": %llu,\n"
+            "  \"max_fence_wait_us\": %llu,\n"
+            "  \"max_send_us\": %llu,\n"
             "  \"sink_mode\": \"%s\",\n"
             "  \"sink_max_bg_hz\": %u,\n"
             "  \"sink_session_id\": %u,\n"
@@ -321,6 +338,10 @@ static void write_stats(slot_server_t *s, int force) {
             (unsigned long long)s->frames_sent,
             (unsigned long long)s->frames_dropped,
             (unsigned long long)s->ahb_handles_sent,
+            (unsigned long long)s->max_acquire_wait_us,
+            (unsigned long long)s->max_render_us,
+            (unsigned long long)s->max_fence_wait_us,
+            (unsigned long long)s->max_send_us,
             s->sink.mode == PC_SINK_OFFSCREEN ? "offscreen" : "display",
             s->sink.max_bg_hz,
             s->sink.session_id,
@@ -350,6 +371,7 @@ static void close_gpu_client(slot_server_t *s, int ep) {
     }
     s->has_cur_slot = 0;
     s->cur_slot_dirty = 0;
+    s->cur_slot_dropped = 0;
 }
 
 /* 原地归还在途槽（保留已发句柄标记，供 out_client 在线切入 OFFSCREEN） */
@@ -364,6 +386,7 @@ static void release_inflight_keep_sent(slot_server_t *s) {
     }
     s->has_cur_slot = 0;
     s->cur_slot_dirty = 0;
+    s->cur_slot_dropped = 0;
 }
 
 /* 统一应用离屏槽模式切换并记录统计时间戳 */
@@ -404,16 +427,77 @@ static void close_out_client(slot_server_t *s, int ep) {
     slot_ahb_reset_inflight(&s->gles);
     s->has_cur_slot = 0;
     s->cur_slot_dirty = 0;
+    s->cur_slot_dropped = 0;
     if (s->sink.mode != PC_SINK_OFFSCREEN) {
         pc_gpu_sink_t off = pc_gpu_normalize_sink(PC_SINK_OFFSCREEN, s->sink.max_bg_hz, s->sink.session_id);
         apply_sink_mode(s, &off);
     }
 }
 
-static int ensure_render_slot(slot_server_t *s) {
+static int handle_out_packet_flags(slot_server_t *s, int ep, uint8_t *buf, uint32_t cap, int extra_flags);
+
+/* 非阻塞排空 out_client 上待处理的槽位归还与模式切换报文（使用独立小缓冲，不覆盖 Guest 负载） */
+static void drain_out_packets(slot_server_t *s, int ep) {
+    uint8_t out_buf[256];
+    for (int i = 0; i < 16 && s->out_client >= 0; i++) {
+        if (handle_out_packet_flags(s, ep, out_buf, (uint32_t)sizeof out_buf, MSG_DONTWAIT) <= 0) {
+            break;
+        }
+    }
+}
+
+/* 获取空闲 AHB 槽：先排空归还报文，仍无空槽时有界等待最多 25ms，降低高刷连续丢帧 */
+static int acquire_slot_with_wait(slot_server_t *s, int ep, uint32_t *out_slot, int use_gpu_fence_wait) {
+    uint64_t t_start = now_mono_ns();
+    uint64_t fence_wait_us = 0;
+    drain_out_packets(s, ep);
+    if (s->out_client < 0 || s->sink.mode == PC_SINK_OFFSCREEN) {
+        update_max_u64(&s->max_acquire_wait_us, (now_mono_ns() - t_start) / 1000ull);
+        return -1;
+    }
+    if (slot_ahb_acquire_free(&s->gles, out_slot, use_gpu_fence_wait, &fence_wait_us) == 0) {
+        update_max_u64(&s->max_fence_wait_us, fence_wait_us);
+        update_max_u64(&s->max_acquire_wait_us, (now_mono_ns() - t_start) / 1000ull);
+        return 0;
+    }
+    uint64_t deadline = t_start + 25000000ull;
+    while (!atomic_load(&s->stop) && s->out_client >= 0 && s->sink.mode == PC_SINK_DISPLAY) {
+        uint64_t now = now_mono_ns();
+        if (now >= deadline) break;
+        int rem_ms = (int)((deadline - now + 999999ull) / 1000000ull);
+        if (rem_ms > 5) rem_ms = 5;
+        struct pollfd pfds[2] = {
+            { .fd = s->out_client, .events = POLLIN, .revents = 0 },
+            { .fd = s->wake_fd[0], .events = POLLIN, .revents = 0 }
+        };
+        int pr = poll(pfds, 2, rem_ms);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr > 0 && (pfds[1].revents & POLLIN)) break;
+        if (pr > 0 && (pfds[0].revents & (POLLHUP | POLLERR | POLLRDHUP))) {
+            close_out_client(s, ep);
+            break;
+        }
+        if (pr > 0 && (pfds[0].revents & POLLIN)) {
+            drain_out_packets(s, ep);
+        }
+        if (s->out_client < 0 || s->sink.mode == PC_SINK_OFFSCREEN) break;
+        if (slot_ahb_acquire_free(&s->gles, out_slot, use_gpu_fence_wait, &fence_wait_us) == 0) {
+            update_max_u64(&s->max_fence_wait_us, fence_wait_us);
+            update_max_u64(&s->max_acquire_wait_us, (now_mono_ns() - t_start) / 1000ull);
+            return 0;
+        }
+    }
+    update_max_u64(&s->max_acquire_wait_us, (now_mono_ns() - t_start) / 1000ull);
+    return -1;
+}
+
+static int ensure_render_slot(slot_server_t *s, int ep) {
     if (s->has_cur_slot) return 0;
     uint32_t idx = 0;
-    if (slot_ahb_acquire_free(&s->gles, &idx) != 0) return -1;
+    if (acquire_slot_with_wait(s, ep, &idx, 1) != 0) return -1;
     s->cur_slot = idx;
     s->has_cur_slot = 1;
     s->cur_slot_dirty = 0;
@@ -495,6 +579,7 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
             close_gpu_client(s, ep);
             return;
         }
+        drain_out_packets(s, ep);
         uint32_t cnt = h.len / (uint32_t)sizeof(pc_gpu_cmd_t);
         const pc_gpu_cmd_t *cmds = (const pc_gpu_cmd_t *)(void *)buf;
         if (s->sink.mode == PC_SINK_OFFSCREEN || s->out_client < 0) {
@@ -511,21 +596,41 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
                     }
                 }
                 s->cur_slot_dirty = 0;
+                s->cur_slot_dropped = 0;
                 break;
             }
-        }
-        if (ensure_render_slot(s) != 0) {
-            /* 无空闲槽时丢弃本批渲染，避免阻塞 Guest */
+            if (!s->has_cur_slot) {
+                uint32_t idx = 0;
+                if (slot_ahb_acquire_free(&s->gles, &idx, 1, NULL) != 0) {
+                    s->cur_slot_dirty = 0;
+                    s->cur_slot_dropped = 0;
+                    break;
+                }
+                s->cur_slot = idx;
+                s->has_cur_slot = 1;
+                s->cur_slot_dirty = 0;
+            }
+        } else if (ensure_render_slot(s, ep) != 0) {
+            if (s->sink.mode == PC_SINK_OFFSCREEN || s->out_client < 0) {
+                s->cur_slot_dirty = 0;
+                s->cur_slot_dropped = 0;
+                break;
+            }
+            /* 无空闲槽时丢弃本批渲染并标记，避免后续 PRESENT 重复计数 */
             s->frames_dropped++;
+            s->cur_slot_dropped = 1;
             break;
         }
+        uint64_t t_ren = now_mono_ns();
         int rc = slot_gles_exec_cmds(&s->gles, s->cur_slot, cmds, cnt);
+        update_max_u64(&s->max_render_us, (now_mono_ns() - t_ren) / 1000ull);
         if (rc != 0) {
             (void)send_pkt(s->gpu_client, PC_GPU_ERROR, h.seq, rc, NULL, 0, -1);
             close_gpu_client(s, ep);
             return;
         }
         s->cur_slot_dirty = 1;
+        s->cur_slot_dropped = 0;
         break;
     }
     case PC_GPU_PRESENT: {
@@ -534,6 +639,7 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
             close_gpu_client(s, ep);
             return;
         }
+        drain_out_packets(s, ep);
         pc_gpu_frame_t req;
         memcpy(&req, buf, sizeof req);
         if (req.frame_seq <= s->last_seq) req.frame_seq = s->last_seq + 1u;
@@ -560,13 +666,15 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
             }
             s->has_cur_slot = 0;
             s->cur_slot_dirty = 0;
+            s->cur_slot_dropped = 0;
             (void)send_pkt(s->gpu_client, PC_GPU_FRAME_DONE, h.seq, 0, &req, sizeof req, -1);
             write_stats(s, 0);
             break;
         }
 
         if (!s->cur_slot_dirty || !s->has_cur_slot) {
-            s->frames_dropped++;
+            if (!s->cur_slot_dropped) s->frames_dropped++;
+            s->cur_slot_dropped = 0;
             s->has_cur_slot = 0;
             s->cur_slot_dirty = 0;
             (void)send_pkt(s->gpu_client, PC_GPU_FRAME_DONE, h.seq, 0, &req, sizeof req, -1);
@@ -578,8 +686,12 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
         int sample = (s->frames_rendered % crc_stride == 0u) ? 1 : 0;
         int fence_fd = -1;
         uint32_t crc = 0;
-        if (slot_gles_present(&s->gles, s->cur_slot, sample, &fence_fd, &crc) != 0) {
+        uint64_t t_pres = now_mono_ns();
+        int pres_rc = slot_gles_present(&s->gles, s->cur_slot, sample, &fence_fd, &crc);
+        update_max_u64(&s->max_render_us, (now_mono_ns() - t_pres) / 1000ull);
+        if (pres_rc != 0) {
             s->frames_dropped++;
+            s->cur_slot_dropped = 0;
             s->has_cur_slot = 0;
             s->cur_slot_dirty = 0;
             (void)send_pkt(s->gpu_client, PC_GPU_FRAME_DONE, h.seq, -4, &req, sizeof req, -1);
@@ -600,17 +712,21 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
         if (need_ahb) out.flags |= PC_OUT_FLAG_HAS_AHB;
         if (fence_fd >= 0) out.flags |= PC_OUT_FLAG_HAS_FENCE;
 
+        uint64_t t_send = now_mono_ns();
         int sr = send_pkt(s->out_client, PC_OUT_FRAME, h.seq, 0, &out, sizeof out, fence_fd);
         if (fence_fd >= 0) close(fence_fd);
         if (sr != 0) {
+            update_max_u64(&s->max_send_us, (now_mono_ns() - t_send) / 1000ull);
             s->frames_dropped++;
             close_out_client(s, ep);
         } else {
             if (need_ahb) {
                 if (slot_ahb_send_handle(&s->gles, s->cur_slot, s->out_client) != 0) {
+                    update_max_u64(&s->max_send_us, (now_mono_ns() - t_send) / 1000ull);
                     s->frames_dropped++;
                     close_out_client(s, ep);
                 } else {
+                    update_max_u64(&s->max_send_us, (now_mono_ns() - t_send) / 1000ull);
                     s->gles.slots[s->cur_slot].sent_to_out = 1;
                     s->ahb_handles_sent++;
                     s->gles.slots[s->cur_slot].in_flight = 1;
@@ -618,6 +734,7 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
                     s->frames_sent++;
                 }
             } else {
+                update_max_u64(&s->max_send_us, (now_mono_ns() - t_send) / 1000ull);
                 s->gles.slots[s->cur_slot].in_flight = 1;
                 s->gles.slots[s->cur_slot].frame_seq = req.frame_seq;
                 s->frames_sent++;
@@ -638,6 +755,7 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
         s->frames_rendered++;
         s->has_cur_slot = 0;
         s->cur_slot_dirty = 0;
+        s->cur_slot_dropped = 0;
         (void)send_pkt(s->gpu_client, PC_GPU_FRAME_DONE, h.seq, 0, &req, sizeof req, -1);
         write_stats(s, 0);
         break;
@@ -648,6 +766,7 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
             close_gpu_client(s, ep);
             return;
         }
+        drain_out_packets(s, ep);
         pc_gpu_vk_present_t req;
         memcpy(&req, buf, sizeof req);
         if (req.frame.frame_seq <= s->last_seq) req.frame.frame_seq = s->last_seq + 1u;
@@ -659,7 +778,7 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
             if (interval_ns == 0ull) interval_ns = 1000000000ull;
             uint64_t now = now_mono_ns();
             if (s->last_offscreen_drain_ns == 0ull || (now - s->last_offscreen_drain_ns) >= interval_ns) {
-                if (slot_ahb_acquire_free(&s->gles, &slot_idx) == 0) {
+                if (slot_ahb_acquire_free(&s->gles, &slot_idx, 0, NULL) == 0) {
                     int fence_fd = -1;
                     if (s->fn_vk_copy(req.guest_vk_image, s->gles.slots[slot_idx].ahb,
                                       PC_SLOT_W, PC_SLOT_H, -1, &fence_fd) == 0) {
@@ -679,16 +798,18 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
             break;
         }
 
-        if (slot_ahb_acquire_free(&s->gles, &slot_idx) != 0) {
-            s->frames_dropped++;
+        if (acquire_slot_with_wait(s, ep, &slot_idx, 0) != 0) {
+            if (s->sink.mode != PC_SINK_OFFSCREEN && s->out_client >= 0) s->frames_dropped++;
             (void)send_pkt(s->gpu_client, PC_GPU_FRAME_DONE, h.seq, 0, &req.frame, sizeof req.frame, -1);
             write_stats(s, 0);
             break;
         }
 
         int fence_fd = -1;
+        uint64_t t_vk = now_mono_ns();
         int rc = s->fn_vk_copy(req.guest_vk_image, s->gles.slots[slot_idx].ahb,
                                PC_SLOT_W, PC_SLOT_H, -1, &fence_fd);
+        update_max_u64(&s->max_render_us, (now_mono_ns() - t_vk) / 1000ull);
         if (rc != 0) {
             __android_log_print(ANDROID_LOG_ERROR, TAG, "vk_copy failed rc=%d img=0x%llx",
                                 rc, (unsigned long long)req.guest_vk_image);
@@ -723,17 +844,21 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
         if (need_ahb) out.flags |= PC_OUT_FLAG_HAS_AHB;
         if (fence_fd >= 0) out.flags |= PC_OUT_FLAG_HAS_FENCE;
 
+        uint64_t t_send = now_mono_ns();
         int sr = send_pkt(s->out_client, PC_OUT_FRAME, h.seq, 0, &out, sizeof out, fence_fd);
         if (fence_fd >= 0) close(fence_fd);
         if (sr != 0) {
+            update_max_u64(&s->max_send_us, (now_mono_ns() - t_send) / 1000ull);
             s->frames_dropped++;
             close_out_client(s, ep);
         } else {
             if (need_ahb) {
                 if (slot_ahb_send_handle(&s->gles, slot_idx, s->out_client) != 0) {
+                    update_max_u64(&s->max_send_us, (now_mono_ns() - t_send) / 1000ull);
                     s->frames_dropped++;
                     close_out_client(s, ep);
                 } else {
+                    update_max_u64(&s->max_send_us, (now_mono_ns() - t_send) / 1000ull);
                     s->gles.slots[slot_idx].sent_to_out = 1;
                     s->ahb_handles_sent++;
                     s->gles.slots[slot_idx].in_flight = 1;
@@ -741,6 +866,7 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
                     s->frames_sent++;
                 }
             } else {
+                update_max_u64(&s->max_send_us, (now_mono_ns() - t_send) / 1000ull);
                 s->gles.slots[slot_idx].in_flight = 1;
                 s->gles.slots[slot_idx].frame_seq = req.frame.frame_seq;
                 s->frames_sent++;
@@ -770,19 +896,23 @@ static void handle_gpu_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
     }
 }
 
-static void handle_out_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t cap) {
+static int handle_out_packet_flags(slot_server_t *s, int ep, uint8_t *buf, uint32_t cap, int extra_flags) {
     pc_gpu_hdr_t h;
     int rfd = -1;
-    ssize_t n = recv_pkt(s->out_client, &h, buf, cap, &rfd);
+    ssize_t n = recv_pkt_flags(s->out_client, &h, buf, cap, &rfd, extra_flags);
+    if (n < 0 && (extra_flags & MSG_DONTWAIT) && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        if (rfd >= 0) close(rfd);
+        return 0;
+    }
     if (n <= 0) {
         if (rfd >= 0) close(rfd);
         close_out_client(s, ep);
-        return;
+        return -1;
     }
     if ((size_t)n < sizeof h || pc_gpu_validate_hdr(&h) != 0) {
         if (rfd >= 0) close(rfd);
         close_out_client(s, ep);
-        return;
+        return -1;
     }
     if (h.type == PC_OUT_RELEASE && h.len == sizeof(pc_gpu_out_release_t)) {
         pc_gpu_out_release_t rel;
@@ -802,6 +932,11 @@ static void handle_out_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t c
         }
     }
     if (rfd >= 0) close(rfd);
+    return 1;
+}
+
+static void handle_out_packet(slot_server_t *s, int ep, uint8_t *buf, uint32_t cap) {
+    (void)handle_out_packet_flags(s, ep, buf, cap, 0);
 }
 
 static int init_vk_backend(slot_server_t *s) {
@@ -933,6 +1068,9 @@ static void *server_main(void *arg) {
             if (errno == EINTR) continue;
             break;
         }
+        /* 先处理唤醒、连接与 out_client 归还事件，再处理 gpu_client 渲染请求以减少无槽丢帧 */
+        int cur_gpu = s->gpu_client;
+        int cur_out = s->out_client;
         for (int i = 0; i < nf; i++) {
             int fd = evs[i].data.fd;
             if (fd == s->wake_fd[0]) {
@@ -964,17 +1102,21 @@ static void *server_main(void *arg) {
                 if (s->pace.clamped_hz > 0u) {
                     (void)send_pkt(s->out_client, PC_OUT_PACE, 0, 0, &s->pace, sizeof s->pace, -1);
                 }
-            } else if (fd == s->gpu_client) {
-                if (evs[i].events & (EPOLLHUP | EPOLLERR | EPOLLRDHUP)) {
-                    close_gpu_client(s, ep);
-                } else {
-                    handle_gpu_packet(s, ep, buf, buf_cap);
-                }
-            } else if (fd == s->out_client) {
+            } else if (fd == cur_out && s->out_client == cur_out && cur_out >= 0) {
                 if (evs[i].events & (EPOLLHUP | EPOLLERR | EPOLLRDHUP)) {
                     close_out_client(s, ep);
                 } else {
                     handle_out_packet(s, ep, buf, buf_cap);
+                }
+            }
+        }
+        for (int i = 0; i < nf; i++) {
+            int fd = evs[i].data.fd;
+            if (fd == cur_gpu && s->gpu_client == cur_gpu && cur_gpu >= 0) {
+                if (evs[i].events & (EPOLLHUP | EPOLLERR | EPOLLRDHUP)) {
+                    close_gpu_client(s, ep);
+                } else {
+                    handle_gpu_packet(s, ep, buf, buf_cap);
                 }
             }
         }
@@ -1018,9 +1160,9 @@ Java_io_github_shtouq_phantomcore_GpuSlotService_nativeStart(
     snprintf(diag_dir, sizeof diag_dir, "%s/diag", files);
     mkdir(gs_dir, 0700);
     mkdir(diag_dir, 0700);
-    snprintf(s->gpu_sock_path, sizeof s->gpu_sock_path, "%s/run/gs/pc_gpu", files);
+    snprintf(s->gpu_sock_path, sizeof s->gpu_sock_path, "%s/run/gs/" PC_POLY_SOCK_GPU, files);
     snprintf(s->kumquat_sock_path, sizeof s->kumquat_sock_path, "%s/run/gs/kumquat-gpu-0", files);
-    snprintf(s->out_sock_path, sizeof s->out_sock_path, "%s/run/gpu_out.sock", files);
+    snprintf(s->out_sock_path, sizeof s->out_sock_path, "%s/run/" PC_POLY_SOCK_GPU_OUT, files);
     snprintf(s->stats_path, sizeof s->stats_path, "%s/diag/gpu_slot_stats.json", files);
     snprintf(s->pace_path, sizeof s->pace_path, "%s/run/display_pace.json", files);
     snprintf(s->host_caps_path, sizeof s->host_caps_path, "%s/diag/host_caps.json", files);

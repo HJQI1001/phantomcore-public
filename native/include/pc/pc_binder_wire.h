@@ -4,9 +4,10 @@
 #include <stdint.h>
 #include <linux/android/binder.h>   /* BC_* / BR_* / flat_binder_object 一律用 UAPI，不自定义 */
 #include "pc_base.h"
+#include "pc_poly.h"
 
 /* 传输：AF_UNIX SOCK_SEQPACKET，一帧一个 sendmsg；大载荷放 per-thread arena memfd。 */
-#define PC_BW_MAGIC       0x52444250u  /* "PBDR" */
+#define PC_BW_MAGIC       PC_POLY_BW_MAGIC /* 运行时多态 Binder 帧魔数 */
 #define PC_BW_ARENA_SIZE  (2u << 20)
 #define PC_BW_MAP_SIZE    (1u << 20)   /* 每进程事务区 memfd；/dev/binder 返回的 fd 是进程控制 socket(可 epoll) */
 _Static_assert((PC_BW_MAP_SIZE % 65536u) == 0, "map size 64k aligned");

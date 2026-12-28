@@ -10,6 +10,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "guest_common.h"
+#include "pc/pc_base.h"
 
 #define SELF "/data/local/tmp/t_exec"
 #define STATIC_BIN "/data/local/tmp/t_exec_static"
@@ -181,11 +182,11 @@ int main(int argc, char **argv) {
         report("FD_CLOEXEC semantics", rc == 0, d);
 
         /* cloaked fd：扫描 /proc/self/fd，Guest 视角不应看到 >= cloak_base 的 fd。
-         * cloak_base = RLIMIT_NOFILE 硬限 - 64。 */
+         * cloak_base = RLIMIT_NOFILE 硬限 - PC_CLOAK_RESERVE。 */
         struct { unsigned long cur, max; } rl;
         long r = pc_raw_svc(163 /* getrlimit */, 7 /* RLIMIT_NOFILE */, (long)&rl, 0, 0, 0, 0);
         (void)r;
-        long base = (long)rl.max - 64;
+        long base = (long)rl.max - PC_CLOAK_RESERVE;
         int visible = 0;
         int dfd = open("/proc/self/fd", O_RDONLY | O_DIRECTORY);
         if (dfd >= 0) {

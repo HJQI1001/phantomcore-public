@@ -1,0 +1,15 @@
+{
+  "schema": "pc-gpu-quirks-v1",
+  "schema_version": 1,
+  "license": "MIT",
+  "id": "adreno_6xx_7xx_8xx",
+  "vendor": "Qualcomm",
+  "family": "Adreno 6xx/7xx/8xx",
+  "preferred_backend": "auto",
+  "max_safe_refresh_hz": 120,
+  "known_missing_extensions": [
+    "VK_KHR_dynamic_rendering (Adreno 642L baseline driver)"
+  ],
+  "notes": "Modern Adreno GPUs probe Vulkan extensions at startup: DEV-A (Adreno 642L) falls back to GLES in auto mode; DEV-B (Adreno 830) advertises Vulkan 1.3 and VK_KHR_dynamic_rendering (runtime validation pending).",
+  "rules": []
+}

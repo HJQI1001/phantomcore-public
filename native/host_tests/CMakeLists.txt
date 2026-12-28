@@ -99,3 +99,16 @@ target_include_directories(ime_test PRIVATE ${PC_INC})
 # M4-2b 通知代理限流、活跃上限与受控 Intent 白名单单测（可移植 C17）
 add_executable(bridge_test bridge_test.c)
 target_include_directories(bridge_test PRIVATE ${PC_INC})
+
+# M5-0a /proc 与 uname() 一致性净化单测（可移植 C17）
+add_executable(proc_sanitize_test proc_sanitize_test.c)
+target_include_directories(proc_sanitize_test PRIVATE ${PC_INC})
+
+# M5-0b SO_PEERCRED、NETLINK_ROUTE 与禁绑端口单测（可移植 C17）
+add_executable(net_cred_test net_cred_test.c)
+target_include_directories(net_cred_test PRIVATE ${PC_INC})
+
+# M5-1a 编译期多态常量、冻结魔数与约束单测（可移植 C17）
+add_executable(poly_test poly_test.c)
+target_include_directories(poly_test PRIVATE ${PC_INC})
+add_test(NAME poly_test COMMAND poly_test)

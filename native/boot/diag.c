@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "boot_priv.h"
+#include "pc/pc_poly.h"
 
 static void write_atomic(const char *path, const char *data, size_t n) {
     char tmp[600];
@@ -52,7 +53,8 @@ size_t boot_fdmap_json(char *out, size_t cap) {
     if (cap <= tail) return 0;
     size_t room = cap - tail;
     int truncated = 0;
-    append(out, room, &len, "{\"cloak_base\":%d,\"procs\":[", g_cloak_base);
+    append(out, room, &len, "{\"cloak_base\":%d,\"cloak_dyn\":%d,\"poly_fp\":\"%s\",\"procs\":[",
+           g_cloak_base, PC_POLY_CLOAK_DYNAMIC, PC_POLY_FINGERPRINT);
     int first_proc = 1;
     for (uint32_t i = 0; g_vtab && !truncated && i < PC_VPID_SLOTS; i++) {
         pc_vpid_entry_t *e = &g_vtab->e[i];

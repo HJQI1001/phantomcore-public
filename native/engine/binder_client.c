@@ -13,6 +13,7 @@
 #include <sys/un.h>
 #include "raw.h"
 #include "pc/pc_binder_wire.h"
+#include "pc/pc_ctl.h"
 #include "pc/pc_gfx.h"
 
 #define PC_MAX_BPROC 4
@@ -141,7 +142,7 @@ long pc_binder_open(long flags) {
     pc_sb_t sb;
     pc_sb_init(&sb, path, sizeof path);
     pc_sb_str(&sb, g_pc.run_dir);
-    pc_sb_str(&sb, "/binderd.sock");
+    pc_sb_str(&sb, "/" PC_POLY_SOCK_BINDERD);
     long s = unix_connect(path);
     if (s < 0) return s;
     pc_bw_hdr_t h;
@@ -238,7 +239,7 @@ static bthr_t *thread_conn(bproc_t *bp) {
     pc_sb_t sb;
     pc_sb_init(&sb, path, sizeof path);
     pc_sb_str(&sb, g_pc.run_dir);
-    pc_sb_str(&sb, "/binderd.sock");
+    pc_sb_str(&sb, "/" PC_POLY_SOCK_BINDERD);
     long s = unix_connect(path);
     if (s < 0) goto fail;
     long arena = pc_shm_engine("pc-arena", O_CLOEXEC);
@@ -489,12 +490,12 @@ long pc_fb_open(long flags) {
     pc_sb_t sb;
     pc_sb_init(&sb, path, sizeof path);
     pc_sb_str(&sb, g_pc.run_dir);
-    pc_sb_str(&sb, "/ctl.sock");
+    pc_sb_str(&sb, "/" PC_POLY_SOCK_CTL);
     long s = unix_connect(path);
     if (s < 0) return s;
     struct { uint32_t magic; uint16_t version, cmd; uint32_t len; int32_t status; } h;
     memset(&h, 0, sizeof h);
-    h.magic = 0x4C544350u;
+    h.magic = PC_CTL_MAGIC;
     h.version = PC_PROTO_VERSION;
     h.cmd = 4; /* PC_CTL_GET_FB */
     struct iovec iov = { &h, sizeof h };

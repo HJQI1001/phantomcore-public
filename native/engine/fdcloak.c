@@ -1,10 +1,11 @@
 /* PhantomCore: 引擎 fd 的高槽位管理。
  * [cloak_base, nofile) 归引擎所有：过滤器让 Guest 对该区间的 close/dup/dup3/fcntl 陷入，这里拒绝。 */
 #include <linux/fcntl.h>
+#include "pc/pc_poly.h"
 #include "raw.h"
 
-/* cloak_base 起前 8 个槽留给固定用途（+0 = vpid 表） */
-#define PC_CLOAK_DYNAMIC 8
+/* cloak_base 起前 8 个槽留给固定用途（+0 = vpid 表），动态槽位起始偏移支持编译期多态 */
+#define PC_CLOAK_DYNAMIC PC_POLY_CLOAK_DYNAMIC
 
 long pc_cloak_fd(long fd) {
     if (fd < 0) return fd;

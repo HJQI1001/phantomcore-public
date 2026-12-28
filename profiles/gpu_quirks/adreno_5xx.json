@@ -1,0 +1,25 @@
+{
+  "schema": "pc-gpu-quirks-v1",
+  "schema_version": 1,
+  "license": "MIT",
+  "id": "adreno_5xx",
+  "vendor": "Qualcomm",
+  "family": "Adreno 5xx",
+  "preferred_backend": "gles",
+  "max_safe_refresh_hz": 60,
+  "known_missing_extensions": [
+    "VK_KHR_dynamic_rendering",
+    "VK_ANDROID_external_memory_android_hardware_buffer"
+  ],
+  "notes": "Legacy Adreno 5xx GPUs fall back to native GLES 3.x command stream with AHB zero-copy or shm fallback.",
+  "rules": [
+    {
+      "rule_id": "adreno5xx_legacy_vk_fallback",
+      "match_kernel_prefix": "",
+      "match_soc_regex": "",
+      "match_gl_renderer_regex": "(?i)Adreno.*(506|508|509|510|512)",
+      "action": "FORCE_GLES_TRANSLATE",
+      "user_notice_key": "quirk_legacy_gpu_gles_mode"
+    }
+  ]
+}

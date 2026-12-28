@@ -13,7 +13,7 @@
 
 static int ctl_connect(const char *files) {
     char path[512];
-    snprintf(path, sizeof path, "%s/run/ctl.sock", files);
+    snprintf(path, sizeof path, "%s/run/" PC_POLY_SOCK_CTL, files);
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     struct sockaddr_un sa;

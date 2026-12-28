@@ -1,0 +1,17 @@
+{
+  "schema": "pc-mem-tier-v1",
+  "schema_version": 1,
+  "license": "MIT",
+  "id": "balanced_8g",
+  "name": "Balanced Memory Tier (6-10GB RAM)",
+  "ram_min_mb": 6145,
+  "ram_max_mb": 10240,
+  "freeze_idle_sec": 30,
+  "offscreen_max_bg_hz": 1,
+  "max_fusion_sessions": 4,
+  "gpu_target_hz_cap": 120,
+  "gpu_ahb_slots": 3,
+  "art_heap_max_mb": 384,
+  "prealloc_16k_pool": false,
+  "reference_device": "DEV-A (iQOO Z6, 8GB)"
+}

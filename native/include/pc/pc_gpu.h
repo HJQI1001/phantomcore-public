@@ -4,8 +4,9 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include "pc_poly.h"
 
-#define PC_GPU_MAGIC        0x55504750u /* "PGPU" */
+#define PC_GPU_MAGIC        PC_POLY_GPU_MAGIC /* 运行时多态 GPU 协议魔数 */
 #define PC_GPU_VERSION      1u
 #define PC_GPU_MAX_PAYLOAD  (1u << 20)  /* 负载上限 1 MiB */
 #define PC_GPU_SLOTS        3u          /* 三槽 AHB 池 */

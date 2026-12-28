@@ -16,7 +16,7 @@
 #include "guest_common.h"
 #include "pc/pc_hw.h"
 
-#define PC_HW_SOCK "/dev/socket/pc_hw"
+#define PC_HW_SOCK "/dev/socket/" PC_POLY_SOCK_HW
 #define RING_BYTES 65536u
 #define TWO_PI     6.28318530717958647692
 

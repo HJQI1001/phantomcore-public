@@ -419,7 +419,7 @@ Java_io_github_shtouq_phantomcore_HwBridgeService_nativeStart(
     snprintf(s->diag_dir, sizeof s->diag_dir, "%s/diag", s->files_dir);
     mkdir(gs_dir, 0700);
     mkdir(s->diag_dir, 0700);
-    snprintf(s->sock_path, sizeof s->sock_path, "%s/run/gs/pc_hw", s->files_dir);
+    snprintf(s->sock_path, sizeof s->sock_path, "%s/run/gs/" PC_POLY_SOCK_HW, s->files_dir);
 
     if (pipe2(s->wake_fd, O_NONBLOCK | O_CLOEXEC) != 0) {
         pthread_mutex_destroy(&s->lock);

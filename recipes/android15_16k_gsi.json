@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "android15_16k_gsi",
+  "name": "Android 15 QPR2 Official AOSP ARM64 GSI (16KB page-size agnostic)",
+  "source": "Android Developers Official GSI Releases",
+  "build_id": "BP1A.250405.005.C1-13151952",
+  "android_version": "15",
+  "abi": "arm64-v8a",
+  "expect_sdk": 35,
+  "pagesize_agnostic": 1,
+  "min_page_size": 16384,
+  "url": "https://dl.google.com/developers/android/vic/images/gsi/aosp_arm64-exp-BP1A.250405.005.C1-13151952-61d23231.zip",
+  "sha256": "61d232315ad773bd4820c76c175efe6a61cd8a9a257508db588032be213e15f7",
+  "size_bytes": 888211669,
+  "license_note": "Official AOSP GSI binary distributed by Google; fetched at CI build time and never committed to Git."
+}

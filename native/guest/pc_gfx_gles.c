@@ -8,7 +8,7 @@
 #include "guest_common.h"
 #include "pc/pc_gpu.h"
 
-#define PC_GPU_SOCK_PATH "/dev/socket/pc_gpu"
+#define PC_GPU_SOCK_PATH "/dev/socket/" PC_POLY_SOCK_GPU
 #define PC_CMD_BATCH_MAX 1024
 
 /* 5x7 点阵数字（与 CPU 版 pc_gfxdemo 保持一致） */

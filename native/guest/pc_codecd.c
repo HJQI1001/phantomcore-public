@@ -11,7 +11,7 @@
 #include "ndk_binder.h"
 #include "pc/pc_hw.h"
 
-#define PC_HW_SOCK "/dev/socket/pc_hw"
+#define PC_HW_SOCK "/dev/socket/" PC_POLY_SOCK_HW
 enum { CODE_LIST_COMPONENTS = 1 };
 
 static int query_codec_list(pc_codec_info_t out[4], uint32_t *out_count) {

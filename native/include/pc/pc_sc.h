@@ -45,11 +45,16 @@
 #define PC_NR_setfsgid 152
 #define PC_NR_setpgid 154         /* 154..159 pgrp/sid/groups */
 #define PC_NR_setgroups 159
+#define PC_NR_uname 160
 #define PC_NR_prctl 167
 #define PC_NR_getpid 172          /* 172..178 getpid..gettid */
 #define PC_NR_gettid 178
+#define PC_NR_socket 198
 #define PC_NR_bind 200
 #define PC_NR_connect 203
+#define PC_NR_recvfrom 207
+#define PC_NR_getsockopt 209
+#define PC_NR_recvmsg 212
 #define PC_NR_clone 220
 #define PC_NR_execve 221
 #define PC_NR_mmap 222

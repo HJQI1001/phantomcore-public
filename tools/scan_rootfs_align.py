@@ -146,6 +146,7 @@ def main() -> int:
     ap.add_argument("rootfs", help="rootfs directory or tar/tar.zst archive")
     ap.add_argument("--page-size", type=int, default=16384)
     ap.add_argument("--required", default=None, help="optional rootfs.required file")
+    ap.add_argument("--min-elf64", type=int, default=0, help="fail if scanned ELF64 count is below threshold")
     ap.add_argument("--tsv", default=None)
     ap.add_argument("--json", default=None)
     args = ap.parse_args()
@@ -190,6 +191,8 @@ def main() -> int:
         with open(args.tsv, "w", encoding="utf-8") as tf:
             tf.write(tsv_buf.getvalue())
 
+    if args.min_elf64 > 0 and total_elf64 < args.min_elf64:
+        first_fail = first_fail or f"FAIL:too_few_elf64({total_elf64}<{args.min_elf64})"
     summary = {
         "page_size": args.page_size,
         "total_elf64": total_elf64,
@@ -199,12 +202,14 @@ def main() -> int:
         "required_fail": req_fail,
         "first_fail": first_fail,
     }
+    if args.min_elf64 > 0:
+        summary["min_elf64"] = args.min_elf64
     if args.json:
         with open(args.json, "w", encoding="utf-8") as jf:
             json.dump(summary, jf, indent=2)
             jf.write("\n")
     print(json.dumps(summary))
-    return 0 if req_fail == 0 else 1
+    return 0 if (req_fail == 0 and total_elf64 >= args.min_elf64) else 1
 
 
 if __name__ == "__main__":

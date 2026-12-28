@@ -62,6 +62,7 @@ int slot_gles_init(pc_slot_gles_t *g, uint32_t w, uint32_t h) {
     g->fn_tex_img = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)(void *)eglGetProcAddress("glEGLImageTargetTexture2DOES");
     g->fn_create_sync = (PFNEGLCREATESYNCKHRPROC)(void *)eglGetProcAddress("eglCreateSyncKHR");
     g->fn_destroy_sync = (PFNEGLDESTROYSYNCKHRPROC)(void *)eglGetProcAddress("eglDestroySyncKHR");
+    g->fn_wait_sync = (PFNEGLWAITSYNCKHRPROC)(void *)eglGetProcAddress("eglWaitSyncKHR");
     g->fn_dup_fence = (PFNEGLDUPNATIVEFENCEFDANDROIDPROC)(void *)eglGetProcAddress("eglDupNativeFenceFDANDROID");
     g->has_native_fence = has_ext_token(egl_exts, "EGL_ANDROID_native_fence_sync") &&
                           g->fn_create_sync && g->fn_destroy_sync && g->fn_dup_fence;
@@ -93,7 +94,8 @@ void slot_gles_destroy(pc_slot_gles_t *g) {
 /* 执行经过白名单校验的 GLES 指令批 */
 int slot_gles_exec_cmds(pc_slot_gles_t *g, uint32_t slot_idx, const pc_gpu_cmd_t *cmds, uint32_t count) {
     if (!g || slot_idx >= PC_GPU_SLOTS || !cmds) return -1;
-    if (!eglMakeCurrent(g->dpy, g->pbuf, g->pbuf, g->ctx)) return -1;
+    /* 仅在当前线程未绑定目标上下文时切换，避免每帧重复 eglMakeCurrent */
+    if (eglGetCurrentContext() != g->ctx && !eglMakeCurrent(g->dpy, g->pbuf, g->pbuf, g->ctx)) return -1;
     glBindFramebuffer(GL_FRAMEBUFFER, g->slots[slot_idx].fbo);
     for (uint32_t i = 0; i < count; i++) {
         const pc_gpu_cmd_t *c = &cmds[i];
@@ -136,7 +138,7 @@ int slot_gles_present(pc_slot_gles_t *g, uint32_t slot_idx, int sample_crc,
     *out_fence_fd = -1;
     *out_crc = 0;
 
-    if (!eglMakeCurrent(g->dpy, g->pbuf, g->pbuf, g->ctx)) return -1;
+    if (eglGetCurrentContext() != g->ctx && !eglMakeCurrent(g->dpy, g->pbuf, g->pbuf, g->ctx)) return -1;
     glBindFramebuffer(GL_FRAMEBUFFER, g->slots[slot_idx].fbo);
     glDisable(GL_SCISSOR_TEST);
 

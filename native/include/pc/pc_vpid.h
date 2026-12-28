@@ -3,9 +3,10 @@
 #define PC_VPID_H
 #include <stdatomic.h>
 #include <stdint.h>
+#include "pc_poly.h"
 
 #define PC_VPID_SLOTS 1024u
-#define PC_VPID_MAGIC 0x44495056u /* "VPID" */
+#define PC_VPID_MAGIC PC_POLY_VPID_MAGIC /* 运行时多态 VPID 表魔数 */
 
 enum pc_vpid_state { PC_VP_FREE = 0, PC_VP_RESERVED = 1, PC_VP_LIVE = 2, PC_VP_ZOMBIE = 3 };
 

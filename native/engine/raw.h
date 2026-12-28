@@ -106,7 +106,7 @@ long pc_path_syscall(long nr, const uint64_t a[6]);
 long pc_sys_openat(long dirfd, const char *path, long flags, long mode);
 long pc_sys_socketaddr(long nr, const uint64_t a[6]);
 
-/* ---- procfs.c ---- */
+/* ---- procfs.c / proc_sanitize.c ---- */
 long pc_proc_open(const char *guest, long flags, long mode);
 int pc_proc_map_path(const char *guest, char *out, size_t cap); /* /proc/<vpid>/.. -> 宿主 /proc 路径 */
 long pc_proc_readlink(const char *guest, char *out, size_t cap); /* 返回长度、-errno 或 1<<30=走默认 */
@@ -116,6 +116,13 @@ void pc_proc_open_stat_prepare(pc_pathbuf_t *pb);
 void pc_proc_fix_stat(const char *guest, uint32_t *uid, uint32_t *gid);
 long pc_memfd_from(const void *data, size_t n, long flags);
 long pc_shm_engine(const char *name, long flags);
+long pc_sys_uname(void *ubuf);
+long pc_proc_open_mounts(int is_mountinfo, long flags);
+long pc_proc_open_cmdline(long flags);
+long pc_proc_open_version(long flags);
+struct stat;
+long pc_proc_synth_global_stat(const char *guest, struct stat *st);
+long pc_proc_synth_global_statx(const char *guest, struct statx *sx);
 
 /* ---- selinuxfs.c ---- */
 long pc_selinux_open(const char *guest, const char *host, long flags, long mode);
@@ -185,5 +192,11 @@ long pc_meta_xattr(long nr, const char *guest_path, const char *host_path,
 long pc_cloak_fd(long fd);    /* 搬到高槽位（不带 CLOEXEC，execve 后仍有效）并关闭原 fd，返回新 fd 或 -errno */
 void pc_uncloak_close(long fd);
 long pc_cloak_guard(long nr, const uint64_t a[6]);
+
+/* ---- net_filter.c ---- */
+long pc_net_socket(const uint64_t a[6]);
+long pc_net_getsockopt(const uint64_t a[6]);
+long pc_net_recvfrom(const uint64_t a[6]);
+long pc_net_recvmsg(const uint64_t a[6]);
 
 #endif

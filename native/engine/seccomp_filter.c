@@ -42,6 +42,20 @@ size_t pc_build_filter(struct sock_filter *f, uintptr_t lo, uintptr_t hi, uint32
     JMP(BPF_JEQ, 0xDEADBEEFu, 0, 1);
     RET(TRAP);
     RET(SECCOMP_RET_ALLOW);
+    JMP(BPF_JEQ, PC_NR_socket, 0, 6);           /* 仅拦截 AF_NETLINK + NETLINK_ROUTE，TCP/UDP/UNIX 直通 */
+    LD(ARG_LO(0));
+    JMP(BPF_JEQ, 16u, 0, 3);
+    LD(ARG_LO(2));
+    JMP(BPF_JEQ, 0u, 0, 1);
+    RET(TRAP);
+    RET(SECCOMP_RET_ALLOW);
+    JMP(BPF_JEQ, PC_NR_getsockopt, 0, 6);       /* 仅拦截 SOL_SOCKET + SO_PEERCRED */
+    LD(ARG_LO(1));
+    JMP(BPF_JEQ, 1u, 0, 3);
+    LD(ARG_LO(2));
+    JMP(BPF_JEQ, 17u, 0, 1);
+    RET(TRAP);
+    RET(SECCOMP_RET_ALLOW);
     JMP(BPF_JEQ, PC_NR_mmap, 0, 4);             /* libbinder 事务区映射 */
     LD(ARG_LO(3));
     JMP(BPF_JEQ, MAP_PRIVATE | MAP_NORESERVE, 0, 1);
@@ -92,12 +106,14 @@ size_t pc_build_filter(struct sock_filter *f, uintptr_t lo, uintptr_t hi, uint32
     TRAP_NR(PC_NR_renameat); TRAP_NR(PC_NR_renameat2); TRAP_NR(PC_NR_statfs);
     TRAP_NR(PC_NR_truncate); TRAP_NR(PC_NR_fchmodat); TRAP_NR(PC_NR_fchownat);
     TRAP_NR(PC_NR_utimensat); TRAP_NR(PC_NR_connect); TRAP_NR(PC_NR_bind);
+    TRAP_NR(PC_NR_recvfrom); TRAP_NR(PC_NR_recvmsg);
     TRAP_NR(PC_NR_execve); TRAP_NR(PC_NR_reboot);
     TRAP_NR(PC_NR_wait4); TRAP_NR(PC_NR_waitid); TRAP_NR(PC_NR_kill); TRAP_NR(PC_NR_tkill);
     TRAP_NR(PC_NR_tgkill); TRAP_NR(PC_NR_rt_sigqueueinfo); TRAP_NR(PC_NR_rt_tgsigqueueinfo);
     TRAP_NR(PC_NR_rt_sigaction); TRAP_NR(PC_NR_rt_sigprocmask);
     TRAP_RANGE(PC_NR_setregid, PC_NR_setfsgid);
     TRAP_RANGE(PC_NR_setpgid, PC_NR_setgroups);
+    TRAP_NR(PC_NR_uname);
     TRAP_RANGE(PC_NR_getpid, PC_NR_gettid);
     RET(SECCOMP_RET_ALLOW);
     return n;

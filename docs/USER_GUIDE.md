@@ -1,202 +1,153 @@
-# PhantomCore 使用说明（Phase 1 Seed MVP）
+# PhantomCore 使用说明（Phase 1 ~ Phase 5）
 
-适用版本：`main` `91e844ac2a58cb6473cd33a9e962f6cc4174e287`（PR #2 合入，2026-12-26）。
-本文命令与界面文字均按该版本源码核对；真机现象引用独立验收证据，未在 box 上重新连真机执行。
+适用基线：`dev` `95154b8dccc9b15e428022d92f888ec37ec717d9`（2026-12-28，UTC+8，含 PR #43 ~ PR #49；`main` 保留 Phase 1 签收基线 `de3f8b00`）。
 
-## 1. 适用范围与基准环境
+## 1. 环境与机型矩阵
 
-| 项 | 内容 | 核验 |
-| :--- | :--- | :--- |
-| 已实测机型 | iQOO Z6：`ro.product.model=V2220A`，fingerprint `vivo/PD2220/PD2220:14/UP1A.231005.007/...`，SoC `SM7325`（Snapdragon 778G），Android 14 / SDK 34，内核 `5.4.281-qgki-gbfef221370b4`，`PAGE_SIZE=4096` | 主人 Mac 证据 `meta.txt` 读取核对 |
-| 其他机型 | 荣耀 Magic7 Pro（16KB）、OPPO R11 等均**未实测** | — |
-| App 要求 | `minSdk = 34`，仅 `arm64-v8a` | `app/build.gradle.kts` |
-| 包名 | `io.github.shtouq.phantomcore` | `app/build.gradle.kts`、`output-metadata.json` |
-| 启动入口 | `io.github.shtouq.phantomcore/.MainActivity`（Launcher Activity） | `app/src/main/AndroidManifest.xml` |
-| 验收变体 | `qa`：`isDebuggable = true`，使用 debug 签名；`run-as` 依赖 debuggable | `app/build.gradle.kts` |
-| Root | 不需要，也不应使用 Root；验收前置检查确认 `adb shell id` 与 `run-as` 均为非 uid 0 | 证据 `prereq_*` |
-
-## 2. APK 获取与校验
-
-| 位置 | 路径 |
+| 项 | 要求 / 实况 |
 | :--- | :--- |
-| box | `./app/build/outputs/apk/qa/app-qa.apk` |
-| 主人 MacBook Air | `~/phantomcore-dev/app-qa.apk` |
+| 宿主构建机 | JDK **21**（目标字节码 **Java 17**）、Gradle `9.5.0`、AGP `9.3.3`、NDK `30.0.16248370`、CMake `3.31.6` |
+| App 限制 | `minSdk = 34`、`compileSdk = 36`、仅 `arm64-v8a`、包名 `io.github.shtouq.phantomcore` |
+| 验收变体 | `qa`（`isDebuggable = true`，支持 `run-as`）；`release` 剥离全部 QA 动作钩子 |
+| Root 要求 | 全程免 Root；验收脚本强校验 `adb shell id` 与 `run-as` 均为非 uid 0 |
+| `DEV-A`（iQOO Z6 / `V2220A`） | Android 14 / SDK 34 / `5.4.281` / `SM7325` / Adreno 642L / `4096` 页 —— **主验收与防退化基准** |
+| `DEV-B`（荣耀 Magic7 Pro / `PTP-AN10`） | Android 17 / SDK 37 / `6.6.118` / 8 Elite / Adreno 830 / 运行 `4096`（`pagesize.max=16384`） —— 运行时 **`BLOCKED`** |
+| `DEV-C`（OPPO R11 / `R11`） | PixelOS 17 / SDK 37 / `4.19.325` / `sdm660` / Adreno 512 / `4096` 页 —— 运行时 **`BLOCKED`** |
 
-两处均为 5,730,288 字节，SHA-256 相同（2026-12-26 实测）：
+完整双机只读基线见 [docs/devices/DEV_B_C_BASELINE.md](devices/DEV_B_C_BASELINE.md)。
 
-```text
-232831996268e429940c39c517e2ca780703fa4b200015c01affce0d4fe15e75
-```
-
-校验命令：
-
-```bash
-# 在仓库根目录执行
-stat -c '%s %n' ./app/build/outputs/apk/qa/app-qa.apk
-sha256sum ./app/build/outputs/apk/qa/app-qa.apk
-bash ./tools/check_align.sh ./app/build/outputs/apk/qa/app-qa.apk
-
-# 主人 Mac
-stat -f '%z %N' ~/phantomcore-dev/app-qa.apk
-shasum -a 256 ~/phantomcore-dev/app-qa.apk
-```
-
-期望：大小 `5730288`，哈希与上文一致，对齐检查输出 `ALIGN PASS: 13 ELF, all LOAD Align=0x4000`。
-
-## 3. 安装与首次启动
-
-### 3.1 安装 APK
+## 2. 构建开关与 APK 校验
 
 ```bash
-adb devices
-adb install -r ./app/build/outputs/apk/qa/app-qa.apk
-# Mac 上：adb install -r ~/phantomcore-dev/app-qa.apk
-adb shell run-as io.github.shtouq.phantomcore id     # 期望非 uid 0，且 run-as 可用
+export JAVA_HOME=/path/to/jdk21
+export ANDROID_HOME=/path/to/android-sdk
+
+# 默认构建（pc.gvisor=false，剔除 libphantom_gvisor.so，39 个自研 ELF 全部 16KB 对齐）
+./gradlew :app:assembleQa :app:assembleRelease
+
+# 按需开启可选 gVisor systrap 后端（40 ELF）
+./gradlew :app:assembleRelease -Ppc.gvisor=true
+
+# 指定编译期多态种子（默认按提交短哈希派生，保证符号化可复现；本地发布可传 random）
+./gradlew :app:assembleQa -Ppc.polySeed=repro-seed-alpha
+
+# 对齐与红线静态检查
+bash tools/check_align.sh app/build/outputs/apk/qa/app-qa.apk
+bash tools/redline_scan.sh
 ```
 
-### 3.2 推送受控 rootfs
+> 提醒：本机默认 `PATH` 中的 `java` 若版本过新（非 LTS），请务必显式设置 `JAVA_HOME` 指向 JDK 21；重新构建后 `syncGuestAssets` 会同步产物至 `app/src/main/assets/`，请勿把生成的二进制误提交进仓库。
 
-App 本身不带 AOSP rootfs。rootfs 需先放到 App 私有目录 `files/guest/rootfs`，否则界面显示 `rootfs missing (run tools/push_image.sh)`。
+## 3. 准备与推送受控 rootfs（按配方选择）
 
-已有裁剪产物（SHA-256 实测一致）：
+仓库在 `recipes/` 提供两套标准官方 AOSP GSI 配方（均不把镜像提交进 Git）：
 
-| 位置 | 路径 | SHA-256 |
-| :--- | :--- | :--- |
-| box | `~/image-work/rootfs.tar.zst`（同目录有 `rootfs.files.sha256`，1706 行） | `6fefa86b61af34f1242cf4a5916a77fe3fc3a2b002c2141a7159ba22b4eb936a` |
-| 主人 Mac | `~/phantomcore-dev/rootfs.tar.zst`（同目录有 `rootfs.files.sha256`） | `6fefa86b61af34f1242cf4a5916a77fe3fc3a2b002c2141a7159ba22b4eb936a` |
+- **4KB 基准档（`DEV-A` / `DEV-C`）**：[recipes/android14_4k_gsi.json](../recipes/android14_4k_gsi.json)（Android 14，SDK 34）
+- **16KB 页大小无关档（`DEV-B` / CI）**：[recipes/android15_16k_gsi.json](../recipes/android15_16k_gsi.json)（Android 15 QPR2，SDK 35）
 
 ```bash
-# 在仓库根目录执行
-# 没有现成产物时重新生成（需要 debugfs、unzip、curl、sha256sum、zstd、tar；会下载 GSI）
-bash tools/prepare_image.sh ~/image-work
+# 查看配方解析结果（加 --require-16k 可强制拒绝 4KB 配方）
+bash tools/prepare_image.sh --recipe recipes/android14_4k_gsi.json --print-config
+bash tools/prepare_image.sh --recipe recipes/android15_16k_gsi.json --require-16k --print-config
 
-# 推送：脚本第一个参数是含 rootfs.tar.zst 与 rootfs.files.sha256 的目录
-bash tools/push_image.sh ~/image-work
+# 在电脑或 Linux CI 上拉取、裁剪并生成 rootfs.tar.zst 与校验清单
+bash tools/prepare_image.sh --recipe recipes/android14_4k_gsi.json ~/image-work-4k
+
+# 安装 APK 后经 run-as 推送到手机私有目录
+adb install -r app/build/outputs/apk/qa/app-qa.apk
+bash tools/push_image.sh ~/image-work-4k
 ```
 
-`push_image.sh` 会先校验 `rootfs.tar.zst.sha256`，再经 `run-as` 清空并重建 `files/guest`，解包后逐文件校验。主人 Mac 的 `~/phantomcore-dev/` 下是否有 `rootfs.tar.zst.sha256` 本次未核对；若缺失，可先执行 `shasum -a 256 rootfs.tar.zst > rootfs.tar.zst.sha256` 生成（注意脚本里文件名不带路径前缀时需在该目录内生成）。
+16KB 基础镜像也可直接通过 GitHub Actions 工作流 [.github/workflows/build-rootfs-16k.yml](../.github/workflows/build-rootfs-16k.yml) 的 `workflow_dispatch` 免费构建并校验（含 `drill_4k_negative=true` 负例演练）。
 
-### 3.3 解除 Phantom Process Killer（D-02）
+## 4. 解除 Phantom Process Killer（D-02）与启动
 
-Android 12 起默认限制非托管子进程数量，Guest 会派生子进程。按 PRD D-02 执行一次：
+Android 12+ 默认限制非托管子进程数量，运行 Guest 前执行一次：
 
 ```bash
 adb shell "/system/bin/device_config set_sync_disabled_for_tests persistent"
 adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"
 adb shell "settings put global settings_enable_monitor_phantom_procs false"
-bash tools/ppk_check.sh      # 期望输出 PC_PPK state=LIFTED，并回写 files/diag/ppk.json
+bash tools/ppk_check.sh
 ```
 
-### 3.4 启动
+启动与自动启动 Guest：
 
 ```bash
-adb shell am start -n io.github.shtouq.phantomcore/.MainActivity
-# 自动启动 Guest（AC-07 使用的方式）：
 adb shell am start -n io.github.shtouq.phantomcore/.MainActivity --ez autostart true
 ```
 
-也可以在手机桌面点击 **PhantomCore** 图标，再点界面上的 **Start**。
+也支持直接从手机桌面点击 **PhantomCore** 图标进入后点 **Start**；可通过 **Stop** / **Status** 控制监督进程，在底部输入框执行 Guest 命令。
 
-## 4. 应用内操作
+## 5. 核心能力与社区配置目录
 
-界面自上而下（`MainActivity.kt`，界面为代码构建，无布局 XML）：
+- **运行时后端与图形**：`:gpu_probe` 启动探测后自动选择 Vulkan（`gfxstream` + `kumquat`）或 GLES 3.0 三槽 AHB 零拷贝（`Adreno 5xx` 与旧核通过 `profiles/device-quirks.json` 自动降级）；`120Hz` 在 `DEV-A` 实测 `7051` 帧 `0` 丢帧、`avg_fps=117.52`。
+- **离屏槽、冻结与融合模式**：切到后台自动转入 `OffscreenSink`（默认 `1Hz` 节流），空闲超过阈值后触发 `SIGSTOP` 冻结并在唤醒时 `SIGCONT` 恢复；融合会话保持 `displayId=0`，支持多任务独立卡片、快捷方式、宿主中文输入法（`PC_CH_IME=5`）与通知/受控 Intent 桥接（`PC_CH_BRIDGE=6`）。
+- **夹层工作台**：用户态多层 OverlayFS、协议级 KernelSU（策略仅限宿主控制台写入）、Zygisk v4 harness、WAL/DB 虚拟分区与事务级 Recovery v3、脱敏崩溃排错导出（Fail-Closed 泄密闸门）。
+- **一致性与多态化**：`/proc`（`mounts`/`mountinfo`/`maps`/`net`/`cmdline`/`version`）与 `uname()` 净化、`SO_PEERCRED` 凭据翻译、`NETLINK_ROUTE` 规范化（保留宿主真实 VPN `tun0`）、禁绑 `127.0.0.1:5037/5555`、编译期多态 `pc_build_poly.h`（冻结磁盘持久化魔数）。
+- **声明式配置与校验**：
+  - 内存档位：[low_6g.json](../profiles/mem_tier/low_6g.json)、[balanced_8g.json](../profiles/mem_tier/balanced_8g.json)、[flagship_12g.json](../profiles/mem_tier/flagship_12g.json)
+  - GPU 怪癖表：[adreno_5xx.json](../profiles/gpu_quirks/adreno_5xx.json)、[adreno_6xx_7xx_8xx.json](../profiles/gpu_quirks/adreno_6xx_7xx_8xx.json)、[mali_legacy.json](../profiles/gpu_quirks/mali_legacy.json)（与 [device-quirks.json](../profiles/device-quirks.json) 规则全覆盖对齐）
+  - 校验命令：`python3 tools/validate_profiles.py --check-docs --self-test`
 
-1. **PPK 横幅**
-   - 绿色：`PPK: LIFTED (<来源>)`，第二行是 rootfs 校验结果，例如 `rootfs verified: 1706 files`。
-   - 红色：`PPK: NOT_LIFTED — run D-02:`，下面列出 D-02 三条命令。
-   - 来源可能是 `ppk_check.sh`、`app_settings` 或 `app_probe_40x90s`。
-2. **按钮**：`Start` 启动 Guest；`Stop` 请求停止；`Status` 查询监督进程状态。
-3. **Guest 画面区**：`GuestSurfaceView`，`pc_gfxdemo` 的动态画面在这里显示。
-4. **输出区**：等宽字体，显示命令与输出，末尾带 `[rc=<状态>]`。
-5. **输入框**：提示文字 `guest command`，输入 Guest 命令后按输入法的发送键执行。
+## 6. 命令行调试与统一回归编排
 
-### 4.1 PPK 两条判定路径（AC-01）
-
-- **路径 (a)**：电脑执行 `tools/ppk_check.sh`，脚本确认 `settings_enable_monitor_phantom_procs=false` 且 `max_phantom_processes=2147483647` 后回写 `files/diag/ppk.json`。App 读到该文件即显示 `LIFTED (ppk_check.sh)`。验收中未解除态显示红色横幅，执行 D-02 并运行脚本后显示绿色 `LIFTED`。
-- **路径 (b)**：不依赖脚本回写。设置已为 `false` 但路径 (a) 不成立时，App 主动拉起 40 个 `sleep` 子进程观察 90 秒，无一提前死亡才判 `LIFTED (app_probe_40x90s)`。探测在后台进行，期间先显示 `NOT_LIFTED`，避免主线程卡住。R2 证据：`10:56:32` 记录 `NOT_LIFTED source=app_settings`，`10:58:02` 记录 `LIFTED source=app_probe_40x90s`（约 90.3 秒），脚本记录的轮询耗时 `probe_elapsed_sec=93.8`；`onResume` 后 `ppk_after_resume.json` 仍为 `LIFTED`，`anr_check.txt` 为空。
-
-### 4.2 在 Guest 里执行命令
-
-- App 内：在输入框输入，例如 `id`、`ps -A`、`getprop ro.build.version.sdk`、`service list`。
-- 电脑侧：用 `tools/ac/gsh.sh`，只接受一个参数：
+在 Guest 内执行命令（只接受单个命令参数，可执行程序位于 `/data/local/tmp/`）：
 
 ```bash
 bash tools/ac/gsh.sh "id"
-bash tools/ac/gsh.sh "ps -A"
-bash tools/ac/gsh.sh "getprop ro.build.version.sdk"     # 期望 34
-bash tools/ac/gsh.sh "service list; service check pc.test; dumpsys pc.test"
+bash tools/ac/gsh.sh "/data/local/tmp/pc_proc_test"
+bash tools/ac/gsh.sh "/data/local/tmp/pc_net_test"
+bash tools/ac/gsh.sh "/data/local/tmp/pc_gfxdemo --sec 60 --fps 120"
 ```
 
-输出末尾有 `[gsh] nonce=<32位hex> rc=<Guest 退出码>`；入口自身失败时退出码为 125，并输出 `GSH_ERROR:` 开头的行。
+统一三机回归脚本（自动脱敏 `meta.txt`、`verdict.tsv`、`summary.md` 并生成 `SHA256SUMS`）：
 
-### 4.3 各验收项的开发侧脚本
+```bash
+# 快速烟雾（默认跳过 pc_soak）
+bash tools/qa/run_matrix.sh --device-tag DEV-A --mode quick --out ~/phantomcore-qa/matrix_dev_a
 
-这些脚本需要 adb 连接基准机，证据默认写入仓库下 `evidence/AC-0x/`（可用 `EVIDENCE_ROOT` 覆盖）。
+# 全量回归（含 1800s pc_soak、20 轮冷启与 60s 120Hz 压测）
+bash tools/qa/run_matrix.sh --device-tag DEV-A --mode full --out ~/phantomcore-qa/matrix_dev_a_full
+```
 
-| 验收项 | 命令 | 观察点 |
-| :--- | :--- | :--- |
-| AC-01 引导与探针 | `bash tools/ac/ac01.sh` | `exe` 指向 `lib/arm64/libphantom_init.so` / `libphantom_binderd.so`；页大小 4096；`Max open files` 软限制 = 硬限制；PPK 日志 |
-| AC-02 ULX | `bash tools/ac/ac02.sh` | `t_exec: summary PASS failed=0`；cloaked fd `base=32704`，Guest 侧 `close`/`fcntl` 返回 EBADF |
-| AC-03 Seccomp + SIGSYS | `bash tools/ac/ac03.sh` | `t_syscall: summary checks=12 mismatch=0 bypass=0 failed=0 result=PASS`；`Seccomp: 2`、`TracerPid: 0` |
-| AC-04 binderd | `bash tools/ac/ac04.sh` | `service list` 含 `manager` 与 `pc.test`；压测 `summary failed=0`；binderd fd 前后差 0 |
-| AC-05 虚拟 PID | `bash tools/ac/ac05.sh` | Guest `ps -A` 中 PID 1 为 `guest_init`；`t_vpid: summary n=1000 ok=1000`；`live` 回到基线、`zombie=0` |
-| AC-06 上屏 | `bash tools/ac/ac06.sh` | 先在 Guest 启动 `/data/local/tmp/pc_gfxdemo &`；`frames.csv` 统计 `avg_fps`、`min_1s_window_fps`、`max_gap_ms`、`crc_bad` |
-| AC-07 冷启动 | `bash tools/ac/ac07.sh` | `boot.csv` 20 轮结果与耗时；每轮执行 `id`、`ps -A`、`getprop ro.build.version.sdk` |
-| AC-08 对齐与稳定性 | `bash tools/ac/ac08.sh 1800` | 红线扫描、对齐检查、1800 秒 `pc_soak` 负载 |
+离线设备上运行 `run_matrix.sh` 会如实将全部设备项标记为 **`BLOCKED`** 并返回退出码 `2`，不会伪造通过。
 
-手动查看诊断文件：
+单项开发脚本 `tools/ac/ac01.sh` ~ `ac08.sh` 与独立验收脚本 `tools/qa/verify_ac02.sh` / `verify_ac08.sh` 仍可按需单独调用。
+
+## 7. 诊断文件与常见问题
 
 ```bash
 P=io.github.shtouq.phantomcore
 adb shell run-as $P cat files/run/pids.json
-adb shell run-as $P cat files/diag/probe.json
+adb shell run-as $P cat files/diag/backend.json
+adb shell run-as $P cat files/diag/gpu_backend.json
+adb shell run-as $P cat files/diag/gpu_slot_stats.json
 adb shell run-as $P cat files/diag/ppk.json
 adb shell run-as $P cat files/diag/frames.csv
-adb shell run-as $P cat files/logs/guest.log
-adb logcat -d -s PC_PPK PC_SVC PC_INIT PC_ROOTFS PC_GFX
 ```
 
-`frames.csv` 在每次 Guest 启动会话开始时重建表头，之后只追加；Surface 重建不会清空它（`GuestService.kt` 注释与 R2 `surface_recreate/verify.txt`：`rows_before=2880 rows_after=3084`，`head5_identical=True`）。
+| 现象 | 处理 |
+| :--- | :--- |
+| `rootfs missing` | 确认已按第 3 节推送 `rootfs.tar.zst` 与 `rootfs.files.sha256` |
+| `PPK: NOT_LIFTED` | 执行第 4 节三条 D-02 命令并重跑 `tools/ppk_check.sh`（或等待 App 90s 后台探测） |
+| `sink_mode` 长期为 `offscreen` | 设备锁屏或 App 未在前台，先解锁并保持 `MainActivity` 可见 |
+| `gsh.sh` 提示命令找不到 | 使用 Guest 路径 `/data/local/tmp/<程序名>` |
+| `run-as` 失败 | 确认安装的是 `qa` 变体（`debuggable=true`）而非 `release` 包 |
 
-## 5. 常见问题与排查
-
-| 现象 | 依据 | 处理 |
-| :--- | :--- | :--- |
-| 横幅显示 `rootfs missing (run tools/push_image.sh)` | `RootfsInstaller.verifyRootfs`：`files/guest/rootfs/system/bin/sh` 不存在 | 按 3.2 推送 rootfs |
-| 横幅显示 `rootfs present, manifest missing (not verified)` | `files/guest/rootfs.files.sha256` 不存在 | 重新执行 `tools/push_image.sh`，确认清单一起写入 |
-| 横幅显示 `rootfs mismatch: ok=... bad=...` | 清单中有文件哈希不一致 | 重新推送 rootfs |
-| 红色横幅 `PPK: NOT_LIFTED` | PPK 未证明已解除 | 执行 3.3 的 D-02 命令，再运行 `tools/ppk_check.sh`；或不运行脚本，等待路径 (b) 约 90 秒探测结束 |
-| 点 Start 后约 90 秒才拉起监督进程 | 启动前会重判 PPK，路径 (b) 探测需 90 秒 | 属设计行为；先用 `ppk_check.sh` 走路径 (a) 可避免等待 |
-| 输出区显示 `libphantom_jni not loaded` | `CtlClient` 加载 `libphantom_jni` 失败 | 确认安装的是 arm64-v8a 的 qa 包，必要时重新安装 |
-| `gsh.sh` 输出 `GSH_ERROR: libphantom_init.so not found` | Guest 未启动或 App 未安装 | 先启动 Guest，确认 `files/run/pids.json` 存在 |
-| `run-as` 失败 | qa 包为 debuggable 才能 `run-as`；部分系统可能限制 | 确认安装的是 qa 变体；检查设备是否允许 `run-as` |
-| 重新构建后 APK 哈希与终验包不同 | 构建时间、路径等可能影响产物 | 以第 2 节终验 APK 为准；重新构建前先备份终验包 |
-
-## 6. 卸载、数据清理与回滚
+## 8. 卸载、清理与回滚
 
 ```bash
 P=io.github.shtouq.phantomcore
-adb shell am force-stop $P          # 停止 App 与 Guest
-adb shell pm clear $P               # 清除 App 数据（含已推送的 rootfs 与诊断文件），保留安装
-adb uninstall $P                    # 卸载
+adb shell am force-stop $P   # 停止 App 与 Guest
+adb shell pm clear $P        # 清空数据（含 rootfs 与诊断文件）
+adb uninstall $P             # 卸载
 ```
 
-回滚到终验 APK：
-
-```bash
-adb install -r -d ./app/build/outputs/apk/qa/app-qa.apk
-sha256sum ./app/build/outputs/apk/qa/app-qa.apk   # 确认为 23283199...15e75
-```
-
-若签名不一致导致 `install -r` 失败，先 `adb uninstall`，再安装并重新推送 rootfs。
-
-代码回滚到指定提交（只读查看，或新建分支，不要在有未提交改动的工作区上强制覆盖）：
+如需切回历史版本做只读排查或对比，请使用新分支而不要覆盖未提交工作区：
 
 ```bash
 git fetch origin
-git log --oneline origin/main -n 5
-git switch -c rollback-check 91e844ac2a58cb6473cd33a9e962f6cc4174e287   # 终验合入点
-git switch -c rollback-dev  1e76e52227d26b2fc2c5ab065bad1a9ba15a2d23    # dev 基线
+git switch -c check-phase1 de3f8b00be219dc915cdd0240270862d340de520
+git switch -c check-p5-2b 95154b8dccc9b15e428022d92f888ec37ec717d9
 ```
-
-文档回滚：本次修改前的 README 备份在 `<backup-dir>/README.md.bak_20261226`（SHA-256 `978dd3acbc27b4263871cb082a8d85eaf617eb0fee9dd9c313bbdd54e39d34be`）。

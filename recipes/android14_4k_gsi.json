@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "android14_4k_gsi",
+  "name": "Android 14 Official AOSP ARM64 GSI (4KB baseline)",
+  "source": "Android Developers Official GSI Releases",
+  "build_id": "UP1A.231005.007-10754064",
+  "android_version": "14",
+  "abi": "arm64-v8a",
+  "expect_sdk": 34,
+  "pagesize_agnostic": 0,
+  "min_page_size": 4096,
+  "url": "https://dl.google.com/developers/android/udc/images/gsi/aosp_arm64-exp-UP1A.231005.007-10754064-68dd726a.zip",
+  "sha256": "68dd726a861678bb5abb251719e7b95632d9d05d4f097e63e094188a81346c29",
+  "license_note": "Official AOSP GSI binary distributed by Google; fetched at image preparation time and never committed to Git."
+}

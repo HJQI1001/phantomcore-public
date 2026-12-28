@@ -6,6 +6,7 @@
 #include <linux/fcntl.h>
 #include <sys/stat.h>
 #include "raw.h"
+#include "pc/pc_proc_sanitize.h"
 
 #define PC_MFD_CLOEXEC 1u
 
@@ -220,7 +221,8 @@ static void rewrite_status(const char *in, size_t n, pc_sb_t *out, int slot) {
             uint32_t id = line[0] == 'U' ? e->vuid : e->vgid;
             pc_sb_mem(out, line, 5);
             for (int k = 0; k < 4; k++) { pc_sb_u64(out, id); pc_sb_str(out, "\t"); }
-        } else pc_sb_mem(out, line, ll); /* Seccomp / TracerPid 等原样保留 */
+        } else if (strncmp(line, "TracerPid:\t", 11) == 0) { pc_sb_str(out, "TracerPid:\t0"); }
+        else pc_sb_mem(out, line, ll); /* Seccomp 等原样保留 */
         if (j < n) pc_sb_str(out, "\n");
         i = j + 1;
     }
@@ -237,7 +239,9 @@ static long synth_proc_file(const char *g, const char *rest, int slot, long flag
     if (strcmp(rest, "/stat") == 0) kind = 1;
     else if (strcmp(rest, "/status") == 0) kind = 2;
     else if (strcmp(rest, "/cmdline") == 0) kind = 3;
-    else if (strcmp(rest, "/maps") == 0 && pc_overlay_should_filter_maps()) {
+    else if (strcmp(rest, "/mounts") == 0) return pc_proc_open_mounts(0, flags);
+    else if (strcmp(rest, "/mountinfo") == 0) return pc_proc_open_mounts(1, flags);
+    else if (strcmp(rest, "/maps") == 0) {
         pc_sb_init(&sb, host, sizeof host);
         pc_sb_str(&sb, "/proc/");
         pc_sb_i64(&sb, g_pc.vpid->e[slot].host_pid);
@@ -256,17 +260,10 @@ static long synth_proc_file(const char *g, const char *rest, int slot, long flag
             pc_scratch_free(mout, maps_cap);
             return mn;
         }
-        size_t o_len = 0u, pos = 0u;
-        while (pos < (size_t)mn) {
-            size_t end = pos;
-            while (end < (size_t)mn && min[end] != '\n') end++;
-            size_t llen = (end < (size_t)mn) ? (end - pos + 1u) : (end - pos);
-            if (!pc_overlay_hide_maps_line(min + pos, llen) && o_len + llen <= maps_cap) {
-                memcpy(mout + o_len, min + pos, llen);
-                o_len += llen;
-            }
-            pos = (end < (size_t)mn) ? end + 1u : (size_t)mn;
-        }
+        int (*extra_hide)(const char *, size_t) =
+            pc_overlay_should_filter_maps() ? pc_overlay_hide_maps_line : 0;
+        size_t o_len = pc_proc_sanitize_maps(min, (size_t)mn, g_pc.root, g_pc.run_dir,
+                                             extra_hide, mout, maps_cap);
         long mfd = pc_memfd_from(mout, o_len, flags);
         pc_scratch_free(min, maps_cap);
         pc_scratch_free(mout, maps_cap);
@@ -304,7 +301,12 @@ static long synth_proc_file(const char *g, const char *rest, int slot, long flag
 long pc_proc_open(const char *guest, long flags, long mode) {
     int slot, self;
     const char *rest;
+    /* Android 10+ SELinux Enforcing 语义：禁止直接读取 /proc/net/{unix,arp} */
+    if (pc_proc_is_net_restricted(guest)) return -EACCES;
     if (!proc_split(guest, &slot, &rest, &self)) {
+        if (strcmp(guest, "/proc/mounts") == 0) return pc_proc_open_mounts(0, flags);
+        if (strcmp(guest, "/proc/cmdline") == 0) return pc_proc_open_cmdline(flags);
+        if (strcmp(guest, "/proc/version") == 0) return pc_proc_open_version(flags);
         /* /proc 根目录必须开宿主的：rootfs/proc 是空目录，开它会让 ps 一个进程都列不出 */
         if (strcmp(guest, "/proc") == 0) return pc_sys4(__NR_openat, -100, "/proc", flags, mode);
         /* 非进程项：映射到 rootfs/proc 若存在，否则直通宿主 /proc */

@@ -44,6 +44,16 @@ object QaActionHook {
         handleBridgeAction(app, srcIntent, worker, activity)
     }
 
+    /* 按 compileSdk=36 区分后台启动常量，消除高版本 SDK 弃用告警 */
+    private fun bgActivityStartAllowMode(): Int {
+        return if (android.os.Build.VERSION.SDK_INT >= 36) {
+            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+        } else {
+            @Suppress("DEPRECATION")
+            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+        }
+    }
+
     private fun handleBridgeAction(app: Context, srcIntent: Intent, worker: Executor, activity: Activity?) {
         val action = srcIntent.getStringExtra("pc.bridge.action") ?: return
         val sid = srcIntent.getIntExtra("pc.bridge.session_id", 0)
@@ -61,9 +71,7 @@ object QaActionHook {
                     "trigger_notify_wake" -> {
                         val pi = io.github.shtouq.phantomcore.bridge.GuestBridgeController.buildWakePendingIntent(app, sid, nid)
                         val opts = android.app.ActivityOptions.makeBasic()
-                            .setPendingIntentBackgroundActivityStartMode(
-                                android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                            )
+                            .setPendingIntentBackgroundActivityStartMode(bgActivityStartAllowMode())
                             .toBundle()
                         var sentViaPi = false
                         try {

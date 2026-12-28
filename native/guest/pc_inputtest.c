@@ -12,7 +12,7 @@
 #include "guest_common.h"
 #include "pc/pc_hw.h"
 
-#define PC_HW_SOCK "/dev/socket/pc_hw"
+#define PC_HW_SOCK "/dev/socket/" PC_POLY_SOCK_HW
 
 static const char *arg_str(int argc, char **argv, const char *key, const char *def) {
     size_t kl = strlen(key);

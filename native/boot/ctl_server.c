@@ -436,7 +436,7 @@ int boot_ctl_fd(void) { return g_ls; }
 
 int boot_ctl_init(void) {
     char path[512];
-    snprintf(path, sizeof path, "%s/ctl.sock", g_boot.run);
+    snprintf(path, sizeof path, "%s/" PC_POLY_SOCK_CTL, g_boot.run);
     unlink(path);
     g_ls = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (g_ls < 0) return -1;

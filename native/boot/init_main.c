@@ -145,7 +145,7 @@ static int spawn_binderd(void) {
     g_binderd_pid = pid;
     /* 等待 socket 出现 */
     char sp[512];
-    snprintf(sp, sizeof sp, "%s/binderd.sock", g_boot.run);
+    snprintf(sp, sizeof sp, "%s/" PC_POLY_SOCK_BINDERD, g_boot.run);
     for (int i = 0; i < 500; i++) {
         if (access(sp, F_OK) == 0) return 0;
         usleep(10000);
@@ -175,7 +175,7 @@ int boot_start_ulx_impl(void) {
     }
 
     long hard = nofile_hard();
-    g_cloak_base = (int)(hard > 64 ? hard - 64 : 0);
+    g_cloak_base = (int)(hard > PC_CLOAK_RESERVE ? hard - PC_CLOAK_RESERVE : 0);
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
@@ -311,7 +311,7 @@ static void reap(void) {
 /* ---------------- 客户端模式 ---------------- */
 static int ctl_exec(const char *files, const char *cmd, const char *nonce) {
     char path[512];
-    snprintf(path, sizeof path, "%s/run/ctl.sock", files);
+    snprintf(path, sizeof path, "%s/run/" PC_POLY_SOCK_CTL, files);
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     struct sockaddr_un sa;
     memset(&sa, 0, sizeof sa);
@@ -342,7 +342,7 @@ static int ctl_exec(const char *files, const char *cmd, const char *nonce) {
 /* 发送任意 ctl 命令（供 QA/ADB 经真实 ctl.sock 验证 KSU 与 Overlay 控制面） */
 static int ctl_raw_cmd(const char *files, uint16_t cmd, const char *payload, uint32_t plen) {
     char path[512];
-    snprintf(path, sizeof path, "%s/run/ctl.sock", files);
+    snprintf(path, sizeof path, "%s/run/" PC_POLY_SOCK_CTL, files);
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     struct sockaddr_un sa;
     memset(&sa, 0, sizeof sa);
@@ -443,6 +443,10 @@ int main(int argc, char **argv) {
     pc_common_page_init();
     pc_shm_set_debuggable(g_boot.debuggable);
     boot_rlimit();
+    {
+        long hard = nofile_hard();
+        g_cloak_base = (int)(hard > PC_CLOAK_RESERVE ? hard - PC_CLOAK_RESERVE : 0);
+    }
     prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;

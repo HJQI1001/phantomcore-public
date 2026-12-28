@@ -234,7 +234,7 @@ static long ksu_ctl_call(uint16_t cmd, const char *payload, size_t plen,
     pc_sb_t sb;
     pc_sb_init(&sb, path, sizeof(path));
     pc_sb_str(&sb, g_pc.run_dir);
-    pc_sb_str(&sb, "/ctl.sock");
+    pc_sb_str(&sb, "/" PC_POLY_SOCK_CTL);
     if (sb.overflow) return -ENAMETOOLONG;
 
     long raw_s = pc_sys3(__NR_socket, AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);

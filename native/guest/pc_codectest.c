@@ -18,7 +18,7 @@
 #include "ndk_binder.h"
 #include "pc/pc_hw.h"
 
-#define PC_HW_SOCK "/dev/socket/pc_hw"
+#define PC_HW_SOCK "/dev/socket/" PC_POLY_SOCK_HW
 #define IN_SLOTS   4u
 #define OUT_SLOTS  4u
 

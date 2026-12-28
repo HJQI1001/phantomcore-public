@@ -5,12 +5,13 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include "pc_poly.h"
 
-#define PC_HW_MAGIC            0x57484350u /* "PCHW" */
+#define PC_HW_MAGIC            PC_POLY_HW_MAGIC /* 运行时多态 HW 协议魔数 */
 #define PC_HW_VERSION          1u
 #define PC_HW_MAX_FDS          4u
 #define PC_HW_MAX_MSG          4608u       /* PC_ALLOW: 控制消息上限（含 IME 头与 4096 B 文本），与页大小无关 */
-#define PC_RING_MAGIC          0x474E5250u /* "PRNG" */
+#define PC_RING_MAGIC          PC_POLY_RING_MAGIC /* 运行时多态环形缓冲魔数 */
 #define PC_HW_MAX_CONNS        16u
 #define PC_HW_MAX_INFLIGHT_FDS 8u
 

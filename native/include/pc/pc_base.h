@@ -17,6 +17,7 @@ extern size_t g_pc_host_page_size;
 #define PC_PAGE_ALIGN_UP(v)   PC_PAGE_ALIGN_DOWN((uintptr_t)(v) + g_pc_host_page_size - 1u)
 #define PC_PATH_MAX PATH_MAX
 #define PC_PROTO_VERSION 1u
+#define PC_CLOAK_RESERVE 256 /* 高槽位隐藏 FD 保留区大小，覆盖 PC_CLOAK_DYNAMIC 最大偏移 128 与动态槽位 */
 
 typedef enum pc_err {
     PC_OK = 0,

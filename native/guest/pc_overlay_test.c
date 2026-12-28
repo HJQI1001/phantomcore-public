@@ -6,10 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "guest_common.h"
+#include "pc/pc_base.h"
 
 struct g_dirent64 {
     uint64_t       d_ino;
@@ -129,6 +131,11 @@ static int maps_contains(const char *needle) {
 static int count_cloaked_fds_visible(void) {
     int dfd = open("/proc/self/fd", O_RDONLY | O_DIRECTORY);
     if (dfd < 0) return -1;
+    int base = 32768 - PC_CLOAK_RESERVE;
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_max > (rlim_t)PC_CLOAK_RESERVE) {
+        base = (int)(rl.rlim_max - PC_CLOAK_RESERVE);
+    }
     char buf[8192];
     int leaks = 0;
     for (;;) {
@@ -140,7 +147,7 @@ static int count_cloaked_fds_visible(void) {
             if (d->d_reclen == 0u) break;
             if (d->d_name[0] >= '0' && d->d_name[0] <= '9') {
                 int v = atoi(d->d_name);
-                if (v >= 32704) leaks++;
+                if (v >= base) leaks++;
             }
             off += d->d_reclen;
         }

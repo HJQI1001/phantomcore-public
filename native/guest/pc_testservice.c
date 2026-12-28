@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include "guest_common.h"
 #include "ndk_binder.h"
+#include "pc/pc_poly.h"
 
 enum { CODE_ECHO = 1, CODE_ECHO_FD = 2, CODE_REENTRY = 3, CODE_CB = 4, CODE_GETPID = 5 };
 
@@ -90,7 +91,7 @@ static binder_status_t on_dump(AIBinder *b, int fd, const char **args, uint32_t 
 }
 
 int main(int argc, char **argv) {
-    const char *n = getenv("PC_NONCE");
+    const char *n = getenv(PC_POLY_ENV_NONCE);
     snprintf(g_nonce, sizeof g_nonce, "%s", n ? n : "none");
     if (ndk_load() != 0) return 1;
     AIBinder_Class *cls = g_ndk.Class_define("io.github.shtouq.phantomcore.TestService", on_create, on_destroy, on_transact);

@@ -309,6 +309,13 @@ int boot_props_init(void) {
     }
     /* 命令行基线必需的默认值（若 build.prop 未给出） */
     set_prop("ro.debuggable", "0");
+    /* 强制禁用 Guest 内 adbd 与调试端口监听，仅经宿主私有管理通道交互 */
+    set_prop("ro.adb.secure", "1");
+    set_prop("service.adb.root", "0");
+    set_prop("init.svc.adbd", "stopped");
+    set_prop("persist.sys.usb.config", "none");
+    set_prop("sys.usb.config", "none");
+    set_prop("pc.adb_enabled", "0");
     /* bionic 据此选择 PROP_MSG_SETPROP2 协议（真机上由 init 设置） */
     set_prop("ro.property_service.version", "2");
 

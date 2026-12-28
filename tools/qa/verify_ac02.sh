@@ -174,8 +174,8 @@ if [[ -n "$GP" ]]; then
   run_as "ls -l /proc/$GP/fd" > "$EVDIR/host_view_guest_fd.txt" 2>&1 || true
   run_as "cat /proc/$GP/limits" > "$EVDIR/guest_limits.txt" 2>&1 || true
   HARD="$(nofile_limits "$GP" | awk '{print $2}')"
-  # Cloaked 区间 [hard-64, hard)，统计落在高槽位的 fd
-  HIGH="$(run_as "ls /proc/$GP/fd" | awk -v h="${HARD:-0}" 'h>0 && $1+0 >= h-64 {c++} END{print c+0}')"
+  # Cloaked 区间 [hard-256, hard)，统计落在高槽位的 fd
+  HIGH="$(run_as "ls /proc/$GP/fd" | awk -v h="${HARD:-0}" 'h>0 && $1+0 >= h-256 {c++} END{print c+0}')"
   echo "nofile_hard=${HARD:-?} high_slot_fd_count=$HIGH" > "$EVDIR/host_view_high_slot.txt"
   if (( HIGH > 0 )); then pass "宿主视角可见高槽位（cloaked 区间）fd" "guest_pid=$GP hard=$HARD 高槽位 fd 数=$HIGH"
   else fail "宿主视角可见高槽位（cloaked 区间）fd" "guest_pid=$GP hard=${HARD:-?} 高槽位 fd 数=0，见 host_view_guest_fd.txt"; fi

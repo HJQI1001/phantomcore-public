@@ -26,7 +26,7 @@ static int ensure_input_sock_locked(const char *files) {
     close_input_sock_locked();
 
     char path[320];
-    snprintf(path, sizeof path, "%s/run/gs/pc_hw", files);
+    snprintf(path, sizeof path, "%s/run/gs/" PC_POLY_SOCK_HW, files);
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     struct sockaddr_un sa;

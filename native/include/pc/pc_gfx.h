@@ -3,8 +3,9 @@
 #define PC_GFX_H
 #include <stdatomic.h>
 #include <stdint.h>
+#include "pc_poly.h"
 
-#define PC_FB_MAGIC 0x31424650u /* "PFB1" */
+#define PC_FB_MAGIC PC_POLY_FB_MAGIC /* 运行时多态共享帧缓冲魔数 */
 #define PC_FB_SLOTS 3u
 #define PC_FB_NONE  0xFFFFFFFFu
 

@@ -12,6 +12,7 @@
 #include "boot_priv.h"
 #include "pc/pc_base.h"
 #include "pc/pc_backend.h"
+#include "pc/pc_poly.h"
 #include "pc_common.h"
 
 /* 后端运行上下文：ULX 与 gVisor 共用结构体以简化内存管理 */
@@ -170,7 +171,7 @@ static int gv_init(pc_backend_ctx_t **out, const char *instance_dir, const pc_ho
     if (!ctx) return -ENOMEM;
     ctx->kind = PC_BACKEND_GVISOR_SYSTRAP;
     snprintf(ctx->gvisor_path, sizeof ctx->gvisor_path, "%s", gpath);
-    snprintf(ctx->sock_path, sizeof ctx->sock_path, "%s/gs/pc_gpu", g_boot.run);
+    snprintf(ctx->sock_path, sizeof ctx->sock_path, "%s/gs/" PC_POLY_SOCK_GPU, g_boot.run);
     snprintf(ctx->log_path, sizeof ctx->log_path, "%s/gvisor_selftest.txt", g_boot.diag);
     ctx->last_exit_code = -1;
     *out = ctx;

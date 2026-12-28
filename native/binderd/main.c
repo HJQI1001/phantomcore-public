@@ -509,7 +509,7 @@ int main(int argc, char **argv) {
     sigprocmask(SIG_SETMASK, &none, 0);
 
     char path[512];
-    snprintf(path, sizeof path, "%s/binderd.sock", g_run);
+    snprintf(path, sizeof path, "%s/" PC_POLY_SOCK_BINDERD, g_run);
     unlink(path);
     int ls = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (ls < 0) return 1;

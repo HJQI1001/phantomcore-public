@@ -1,0 +1,226 @@
+name: Build 16KB Base Rootfs
+
+on:
+  workflow_dispatch:
+    inputs:
+      recipe:
+        description: Rootfs recipe JSON path under recipes/
+        required: false
+        type: string
+        default: recipes/android15_16k_gsi.json
+      drill_4k_negative:
+        description: Run 4KB ELF negative drill (expected to fail red)
+        required: false
+        type: boolean
+        default: false
+      upload_rootfs_archive:
+        description: Upload rootfs.tar.zst alongside checksums if <= 256 MiB
+        required: false
+        type: boolean
+        default: false
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/build-rootfs-16k.yml'
+      - 'recipes/android15_16k_gsi.json'
+      - 'tools/prepare_image.sh'
+      - 'tools/scan_rootfs_align.py'
+      - 'tools/closure.py'
+
+permissions:
+  contents: read
+
+jobs:
+  verify-4k-reject-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Validate recipe metadata and 16KB guard flags
+        env:
+          RECIPE: ${{ inputs.recipe || 'recipes/android15_16k_gsi.json' }}
+        run: |
+          set -euo pipefail
+          case "${RECIPE}" in
+            recipes/*.json) ;;
+            *) echo "ERROR: recipe must live under recipes/*.json: ${RECIPE}" >&2; exit 2 ;;
+          esac
+          case "${RECIPE}" in
+            *..*) echo "ERROR: recipe path traversal rejected: ${RECIPE}" >&2; exit 2 ;;
+          esac
+          test -f "${RECIPE}"
+          bash tools/prepare_image.sh --recipe "${RECIPE}" --require-16k --print-config
+
+      - name: Verify scan_rootfs_align.py 16KB pass and 4KB/R2/WX rejections
+        env:
+          DRILL_4K_NEGATIVE: ${{ inputs.drill_4k_negative || false }}
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "${WORK}"' EXIT
+          python3 - "${WORK}" <<'PY'
+          import os, struct, sys
+
+          work = sys.argv[1]
+
+          def make_elf64(path, p_flags, p_offset, p_vaddr, p_memsz, p_align):
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              e_ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+              ehdr = struct.pack(
+                  "<16sHHIQQQIHHHHHH",
+                  e_ident, 3, 183, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0
+              )
+              phdr = struct.pack(
+                  "<IIQQQQQQ",
+                  1, p_flags, p_offset, p_vaddr, p_vaddr, p_memsz, p_memsz, p_align
+              )
+              with open(path, "wb") as f:
+                  f.write(ehdr + phdr)
+
+          make_elf64(os.path.join(work, "good16k/system/bin/sh"), 5, 16384, 16384, 16384, 16384)
+          make_elf64(os.path.join(work, "bad4k/system/bin/sh"), 5, 1 << 12, 1 << 12, 1 << 12, 1 << 12)
+          make_elf64(os.path.join(work, "bad_r2/system/bin/sh"), 5, 16384, 20480, 16384, 16384)
+          make_elf64(os.path.join(work, "bad_wx/system/bin/sh"), 7, 16384, 16384, 16384, 16384)
+          os.makedirs(os.path.join(work, "empty"), exist_ok=True)
+          for name in ("good16k", "bad4k", "bad_r2", "bad_wx"):
+              with open(os.path.join(work, f"{name}.req"), "w", encoding="utf-8") as rf:
+                  rf.write("system/bin/sh\n")
+          PY
+          if [ "${DRILL_4K_NEGATIVE}" = "true" ]; then
+            echo "=== NEGATIVE DRILL: 4KB ELF must make scan_rootfs_align.py fail red ==="
+            python3 tools/scan_rootfs_align.py "${WORK}/bad4k" --page-size 16384 \
+              --required "${WORK}/bad4k.req" --tsv "${WORK}/bad4k.tsv" --json "${WORK}/bad4k.json"
+            exit 0
+          fi
+
+          python3 tools/scan_rootfs_align.py "${WORK}/good16k" --page-size 16384 \
+            --required "${WORK}/good16k.req" --min-elf64 1 --tsv "${WORK}/good16k.tsv" --json "${WORK}/good16k.json"
+          python3 - "${WORK}/good16k.json" <<'PY'
+          import json, sys
+          s = json.load(open(sys.argv[1]))
+          assert s["required_fail"] == 0 and s["ok"] == 1, s
+          PY
+
+          if python3 tools/scan_rootfs_align.py "${WORK}/bad4k" --page-size 16384 \
+            --required "${WORK}/bad4k.req" --tsv "${WORK}/bad4k.tsv" --json "${WORK}/bad4k.json"; then
+            echo "ERROR: 4KB ELF was not rejected" >&2
+            exit 1
+          fi
+          grep -q 'R1_align_lt_ps(0x1000)' "${WORK}/bad4k.tsv"
+
+          if python3 tools/scan_rootfs_align.py "${WORK}/bad_r2" --page-size 16384 \
+            --required "${WORK}/bad_r2.req" --tsv "${WORK}/bad_r2.tsv" --json "${WORK}/bad_r2.json"; then
+            echo "ERROR: R2 offset mismatch was not rejected" >&2
+            exit 1
+          fi
+          grep -q 'R2_offset_mismatch' "${WORK}/bad_r2.tsv"
+
+          if python3 tools/scan_rootfs_align.py "${WORK}/bad_wx" --page-size 16384 \
+            --required "${WORK}/bad_wx.req" --tsv "${WORK}/bad_wx.tsv" --json "${WORK}/bad_wx.json"; then
+            echo "ERROR: W+X segment was not rejected" >&2
+            exit 1
+          fi
+          grep -q 'F3_wx_segment' "${WORK}/bad_wx.tsv"
+
+          if python3 tools/scan_rootfs_align.py "${WORK}/empty" --page-size 16384 --min-elf64 1; then
+            echo "ERROR: empty rootfs was not rejected" >&2
+            exit 1
+          fi
+          echo "GUARD_4K_REJECT_VERIFIED_OK"
+
+  build-16k-rootfs:
+    if: github.event_name != 'workflow_dispatch' || inputs.drill_4k_negative != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install ext4, erofs, binutils, unzip, curl and zstd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends e2fsprogs erofs-utils binutils unzip curl zstd ca-certificates
+
+      - name: Fetch, verify and trim official 16KB GSI rootfs
+        env:
+          RECIPE: ${{ inputs.recipe || 'recipes/android15_16k_gsi.json' }}
+        run: |
+          set -euo pipefail
+          case "${RECIPE}" in
+            recipes/*.json) ;;
+            *) echo "ERROR: recipe must live under recipes/*.json: ${RECIPE}" >&2; exit 2 ;;
+          esac
+          case "${RECIPE}" in
+            *..*) echo "ERROR: recipe path traversal rejected: ${RECIPE}" >&2; exit 2 ;;
+          esac
+          test -f "${RECIPE}"
+          bash tools/prepare_image.sh --recipe "${RECIPE}" --require-16k work-16k
+
+      - name: Enforce 16KB ELF alignment gate on directory and archive
+        run: |
+          set -euo pipefail
+          python3 tools/scan_rootfs_align.py work-16k/rootfs \
+            --page-size 16384 \
+            --required work-16k/rootfs.required \
+            --min-elf64 20 \
+            --tsv work-16k/rootfs_align.tsv \
+            --json work-16k/rootfs_align.json
+          python3 tools/scan_rootfs_align.py work-16k/rootfs.tar.zst \
+            --page-size 16384 \
+            --required work-16k/rootfs.required \
+            --min-elf64 20 \
+            --json work-16k/rootfs_tar_align.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open("work-16k/rootfs_align.json"))
+          t = json.load(open("work-16k/rootfs_tar_align.json"))
+          assert d["required_fail"] == 0 and t["required_fail"] == 0, (d, t)
+          assert d["total_elf64"] == t["total_elf64"] and d["ok"] == t["ok"], (d, t)
+          prof = open("work-16k/rootfs.profile", encoding="utf-8").read()
+          assert "pagesize_agnostic=1" in prof, prof
+          print("GATE_16K_DIR_AND_TAR_PASS", json.dumps(d))
+          PY
+
+      - name: Assemble checksummed artifact bundle and clean raw downloads
+        env:
+          RECIPE: ${{ inputs.recipe || 'recipes/android15_16k_gsi.json' }}
+          UPLOAD_ARCHIVE: ${{ inputs.upload_rootfs_archive || false }}
+        run: |
+          set -euo pipefail
+          rm -rf work-16k/bundle
+          mkdir -p work-16k/bundle
+          cp "${RECIPE}" work-16k/bundle/recipe.json
+          cp work-16k/rootfs.profile \
+             work-16k/rootfs.required \
+             work-16k/rootfs.files.sha256 \
+             work-16k/rootfs.tar.zst.sha256 \
+             work-16k/rootfs_align.json \
+             work-16k/rootfs_align.tsv \
+             work-16k/bundle/
+          ARCHIVE_BYTES="$(stat -c '%s' work-16k/rootfs.tar.zst)"
+          echo "ROOTFS_ARCHIVE_BYTES=${ARCHIVE_BYTES}"
+          if [ "${UPLOAD_ARCHIVE}" = "true" ] && [ "${ARCHIVE_BYTES}" -le 268435456 ]; then
+            cp work-16k/rootfs.tar.zst work-16k/bundle/rootfs.tar.zst
+            echo "ROOTFS_ARCHIVE_INCLUDED=true"
+          else
+            echo "ROOTFS_ARCHIVE_INCLUDED=false"
+          fi
+          (cd work-16k/bundle && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+          echo "=== rootfs.profile ==="
+          cat work-16k/bundle/rootfs.profile
+          echo "=== rootfs_align.json ==="
+          cat work-16k/bundle/rootfs_align.json
+          echo "=== rootfs.tar.zst.sha256 ==="
+          cat work-16k/bundle/rootfs.tar.zst.sha256
+          echo "=== SHA256SUMS ==="
+          cat work-16k/bundle/SHA256SUMS
+          rm -f work-16k/gsi.zip work-16k/system.img
+
+      - name: Upload 16KB rootfs manifest bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phantomcore-rootfs-16k-${{ github.run_id }}
+          retention-days: 30
+          path: work-16k/bundle

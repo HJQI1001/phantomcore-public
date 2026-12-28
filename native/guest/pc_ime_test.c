@@ -16,7 +16,7 @@
 #include <unistd.h>
 #include "pc/pc_hw.h"
 
-#define PC_HW_SOCK_PATH "/dev/socket/pc_hw"
+#define PC_HW_SOCK_PATH "/dev/socket/" PC_POLY_SOCK_HW
 
 static int g_pass, g_fail;
 

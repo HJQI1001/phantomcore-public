@@ -1,0 +1,17 @@
+{
+  "schema": "pc-mem-tier-v1",
+  "schema_version": 1,
+  "license": "MIT",
+  "id": "flagship_12g",
+  "name": "Flagship Memory Tier (> 10GB RAM)",
+  "ram_min_mb": 10241,
+  "ram_max_mb": 65536,
+  "freeze_idle_sec": 60,
+  "offscreen_max_bg_hz": 2,
+  "max_fusion_sessions": 4,
+  "gpu_target_hz_cap": 120,
+  "gpu_ahb_slots": 3,
+  "art_heap_max_mb": 512,
+  "prealloc_16k_pool": true,
+  "reference_device": "DEV-B (Honor Magic7 Pro, 16GB)"
+}

@@ -573,7 +573,7 @@ int main(void) {
     char run[256], sock[300];
     snprintf(run, sizeof run, "%s/run", dir);
     mkdir(run, 0700);
-    snprintf(sock, sizeof sock, "%s/binderd.sock", run);
+    snprintf(sock, sizeof sock, "%s/" PC_POLY_SOCK_BINDERD, run);
     g_sock = sock;
     char arg[300];
     snprintf(arg, sizeof arg, "--run=%s", run);
