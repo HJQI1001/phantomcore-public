@@ -94,6 +94,8 @@ long pc_sys_clone(const uint64_t a[6], void *ucp) {
         g_pc.self_slot = slot;
         pc_binder_after_fork();
         pc_overlay_after_fork();
+        pc_ksu_after_fork();
+        pc_meta_after_fork();
         if ((flags & CLONE_CHILD_SETTID) && ctid) *ctid = child_vpid;
         if (a[1] && uc) uc->uc_mcontext.sp = a[1];
         (void)ptid;

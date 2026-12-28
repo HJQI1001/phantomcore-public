@@ -1,5 +1,5 @@
 # PhantomCore: Guest 程序（NDK bionic 构建，部署到 rootfs 的 /data/local/tmp）
-set(PC_GUEST_PROGRAMS guest_init pc_gfxdemo pc_testservice pc_bindertest t_exec t_syscall t_vpid pc_soak pc_codecd pc_codectest pc_audiotest pc_sensortest pc_inputtest pc_overlay_test)
+set(PC_GUEST_PROGRAMS guest_init pc_gfxdemo pc_testservice pc_bindertest t_exec t_syscall t_vpid pc_soak pc_codecd pc_codectest pc_audiotest pc_sensortest pc_inputtest pc_overlay_test pc_ksu_test pc_resetprop pc_vmount pc_zygisk_harness pc_meta_test)
 
 foreach(p ${PC_GUEST_PROGRAMS})
   if(p STREQUAL "pc_gfxdemo")
@@ -19,6 +19,12 @@ target_link_libraries(pc_soak PRIVATE dl binder_ndk)
 target_link_libraries(pc_codecd PRIVATE dl binder_ndk)
 target_link_libraries(pc_codectest PRIVATE dl binder_ndk)
 target_link_libraries(pc_audiotest PRIVATE m)
+target_link_libraries(pc_zygisk_harness PRIVATE dl)
+target_link_libraries(pc_meta_test PRIVATE pc_workbench)
+
+# M3-1c: 示例 Zygisk API v4 模块动态库（16KB 对齐、BTI/PAC）
+add_library(pc_zygisk_sample SHARED pc_zygisk_sample.c)
+target_include_directories(pc_zygisk_sample PRIVATE ${PC_INC} ${CMAKE_CURRENT_SOURCE_DIR})
 
 # 静态链接版本，用于 AC-02 静态 ELF 加载测试
 # NDK r30 的 crtbegin_static.o 缺少 NT_GNU_PROPERTY_TYPE_0 BTI 标记，仅该静态测试目标关闭 bti-report；

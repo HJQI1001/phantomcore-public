@@ -40,10 +40,12 @@
 #define PC_NR_rt_sigaction 134
 #define PC_NR_rt_sigprocmask 135
 #define PC_NR_rt_sigqueueinfo 138
+#define PC_NR_reboot 142
 #define PC_NR_setregid 143        /* 143..152 set*id/get*resid/setfs*id */
 #define PC_NR_setfsgid 152
 #define PC_NR_setpgid 154         /* 154..159 pgrp/sid/groups */
 #define PC_NR_setgroups 159
+#define PC_NR_prctl 167
 #define PC_NR_getpid 172          /* 172..178 getpid..gettid */
 #define PC_NR_gettid 178
 #define PC_NR_bind 200

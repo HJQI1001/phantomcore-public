@@ -13,6 +13,7 @@
 #define PC_OVL_NAMES_CAP    65536u  /* 已见/已掩盖文件名集合上限 64 KiB */
 #define PC_OVL_RAW_BUF_CAP  32768u  /* 单层 getdents64 临时缓冲 32 KiB */
 #define PC_OVL_COPY_BUF_CAP 8192u   /* 写时拷贝块大小 8 KiB */
+#define PC_OVL_CFG_CAP      32768u  /* 与 ctl_server/ModuleInstaller 统一的 overlay.cfg 上限 */
 
 struct pc_ovl_dirent64 {
     uint64_t       d_ino;
@@ -60,6 +61,12 @@ typedef struct pc_ovl_merge_ws {
 static pc_ovl_cfg_t g_ovl;
 static _Atomic int g_ovl_lock;
 static uint64_t g_ovl_tick;
+static char g_ovl_cfg_path[PC_ENGINE_STR + 32];
+static int g_ovl_present;
+static uint64_t g_ovl_ino;
+static int64_t g_ovl_mtime_sec;
+static int64_t g_ovl_mtime_nsec;
+static int64_t g_ovl_size;
 static pc_ovl_dirfd_ent_t g_dirfd_tab[PC_OVL_DIRFD_SLOTS];
 static pc_ovl_dir_sess_t g_ovl_dirs[PC_OVL_SESS_SLOTS];
 
@@ -75,35 +82,109 @@ static void ovl_unlock(void) {
     atomic_store(&g_ovl_lock, 0);
 }
 
-/* 读取 <run_dir>/overlay.cfg 构建层优先级栈 */
-void pc_overlay_init(void) {
-    memset(&g_ovl, 0, sizeof(g_ovl));
-    atomic_store(&g_ovl_lock, 0);
-    if (!g_pc.run_dir[0] || !g_pc.root[0]) return;
-    char cfg_path[PC_ENGINE_STR + 32];
-    pc_sb_t sb;
-    pc_sb_init(&sb, cfg_path, sizeof(cfg_path));
-    pc_sb_str(&sb, g_pc.run_dir);
-    pc_sb_str(&sb, "/overlay.cfg");
-    if (sb.overflow) return;
+static void clear_all_dir_sess_locked(void) {
+    for (int i = 0; i < PC_OVL_SESS_SLOTS; i++) {
+        if (g_ovl_dirs[i].used && g_ovl_dirs[i].snap_cloaked_fd >= 0) {
+            pc_uncloak_close(g_ovl_dirs[i].snap_cloaked_fd);
+        }
+        g_ovl_dirs[i].used = 0;
+        g_ovl_dirs[i].snap_cloaked_fd = -1;
+    }
+}
 
-    long fd = pc_sys4(__NR_openat, PC_OVL_AT_FDCWD, cfg_path, O_RDONLY | O_CLOEXEC, 0);
+static void ovl_load_locked(const struct stat *st, int present) {
+    clear_all_dir_sess_locked();
+    memset(&g_ovl, 0, sizeof(g_ovl));
+    g_ovl_present = present;
+    if (!present || !st) {
+        g_ovl_ino = 0u;
+        g_ovl_mtime_sec = 0;
+        g_ovl_mtime_nsec = 0;
+        g_ovl_size = 0;
+        return;
+    }
+    g_ovl_ino = (uint64_t)st->st_ino;
+    g_ovl_mtime_sec = (int64_t)st->st_mtim.tv_sec;
+    g_ovl_mtime_nsec = (int64_t)st->st_mtim.tv_nsec;
+    g_ovl_size = (int64_t)st->st_size;
+
+    /* 超出统一上限时拒绝静默截断，保留空配置避免半生效 */
+    if ((uint64_t)st->st_size >= PC_OVL_CFG_CAP) return;
+    long fd = pc_sys4(__NR_openat, PC_OVL_AT_FDCWD, g_ovl_cfg_path, O_RDONLY | O_CLOEXEC, 0);
     if (fd < 0) return;
-    char *buf = pc_scratch_alloc(8192u);
+    char *buf = pc_scratch_alloc(PC_OVL_CFG_CAP);
     if (!buf) {
         pc_sys1(__NR_close, fd);
         return;
     }
     size_t got = 0u;
-    while (got < 8191u) {
-        long r = pc_sys3(__NR_read, fd, buf + got, 8191u - got);
+    while (got < PC_OVL_CFG_CAP - 1u) {
+        long r = pc_sys3(__NR_read, fd, buf + got, PC_OVL_CFG_CAP - 1u - got);
         if (r <= 0) break;
         got += (size_t)r;
     }
+    char extra = 0;
+    long over = pc_sys3(__NR_read, fd, &extra, 1u);
     pc_sys1(__NR_close, fd);
+    if (over > 0) {
+        pc_scratch_free(buf, PC_OVL_CFG_CAP);
+        return;
+    }
     buf[got] = '\0';
     (void)pc_ovl_parse_cfg_text(buf, got, g_pc.root, &g_ovl);
-    pc_scratch_free(buf, 8192u);
+    pc_scratch_free(buf, PC_OVL_CFG_CAP);
+}
+
+/* 读取 <run_dir>/overlay.cfg 构建层优先级栈，并缓存路径与元数据供热重载检测 */
+void pc_overlay_init(void) {
+    memset(&g_ovl, 0, sizeof(g_ovl));
+    g_ovl_cfg_path[0] = '\0';
+    g_ovl_present = 0;
+    g_ovl_ino = 0u;
+    g_ovl_mtime_sec = 0;
+    g_ovl_mtime_nsec = 0;
+    g_ovl_size = 0;
+    atomic_store(&g_ovl_lock, 0);
+    if (!g_pc.run_dir[0] || !g_pc.root[0]) return;
+    pc_sb_t sb;
+    pc_sb_init(&sb, g_ovl_cfg_path, sizeof(g_ovl_cfg_path));
+    pc_sb_str(&sb, g_pc.run_dir);
+    pc_sb_str(&sb, "/overlay.cfg");
+    if (sb.overflow) {
+        g_ovl_cfg_path[0] = '\0';
+        return;
+    }
+    struct stat st;
+    int present = (pc_sys4(__NR_newfstatat, PC_OVL_AT_FDCWD, g_ovl_cfg_path, &st, AT_SYMLINK_NOFOLLOW) == 0);
+    ovl_lock();
+    ovl_load_locked(&st, present);
+    ovl_unlock();
+}
+
+/* 检测 overlay.cfg 变化并热重载（同时清空旧目录合并快照以免跨视角污染） */
+void pc_overlay_reload(void) {
+    if (!g_ovl_cfg_path[0]) return;
+    struct stat st;
+    int present = (pc_sys4(__NR_newfstatat, PC_OVL_AT_FDCWD, g_ovl_cfg_path, &st, AT_SYMLINK_NOFOLLOW) == 0);
+    if (present == g_ovl_present) {
+        if (!present) return;
+        if ((uint64_t)st.st_ino == g_ovl_ino &&
+            (int64_t)st.st_mtim.tv_sec == g_ovl_mtime_sec &&
+            (int64_t)st.st_mtim.tv_nsec == g_ovl_mtime_nsec &&
+            (int64_t)st.st_size == g_ovl_size) {
+            return;
+        }
+    }
+    ovl_lock();
+    /* 持锁后再核对一次，避免并发重复重载 */
+    if (present != g_ovl_present ||
+        (present && ((uint64_t)st.st_ino != g_ovl_ino ||
+                     (int64_t)st.st_mtim.tv_sec != g_ovl_mtime_sec ||
+                     (int64_t)st.st_mtim.tv_nsec != g_ovl_mtime_nsec ||
+                     (int64_t)st.st_size != g_ovl_size))) {
+        ovl_load_locked(&st, present);
+    }
+    ovl_unlock();
 }
 
 /* fork 后子进程仅保留自身线程，重置锁以免死锁 */
@@ -112,6 +193,7 @@ void pc_overlay_after_fork(void) {
 }
 
 int pc_overlay_active(void) {
+    pc_overlay_reload();
     return g_ovl.enabled;
 }
 
@@ -121,6 +203,7 @@ int pc_overlay_strip_host_prefix(const char *host, char *out, size_t cap) {
 }
 
 int pc_overlay_should_filter_maps(void) {
+    pc_overlay_reload();
     return g_ovl.enabled && pc_ovl_uid_is_umounted(&g_ovl, g_pc.euid);
 }
 
@@ -174,27 +257,34 @@ static int layer_blocks_ancestors(const pc_ovl_layer_t *ly, const char *guest_pa
 
 /* 按可见优先级栈查找 Guest 路径所在的真实宿主路径 */
 int pc_overlay_resolve_host(const char *guest_path, char *host_out, size_t cap, int *out_layer) {
+    pc_overlay_reload();
     if (!g_ovl.enabled) return -ENOENT;
+    char *eff = pc_scratch_alloc(PC_PATH_MAX);
     char *tmp_a = pc_scratch_alloc(PC_PATH_MAX);
     char *tmp_b = pc_scratch_alloc(PC_PATH_MAX);
-    if (!tmp_a || !tmp_b) {
+    if (!eff || !tmp_a || !tmp_b) {
+        if (eff) pc_scratch_free(eff, PC_PATH_MAX);
         if (tmp_a) pc_scratch_free(tmp_a, PC_PATH_MAX);
         if (tmp_b) pc_scratch_free(tmp_b, PC_PATH_MAX);
         return -ENOMEM;
     }
-    int rc = -ENOENT;
     uint32_t vuid = g_pc.euid;
+    const char *lookup = guest_path;
+    if (pc_ovl_rewrite_bind(&g_ovl, vuid, guest_path, eff, PC_PATH_MAX)) {
+        lookup = eff;
+    }
+    int rc = -ENOENT;
     for (uint32_t i = 0; i < g_ovl.n_layers; i++) {
         if (!pc_ovl_layer_visible(&g_ovl, i, vuid)) continue;
         const pc_ovl_layer_t *ly = &g_ovl.layers[i];
         if (ly->kind != PC_OVL_LAYER_BASE &&
-            pc_ovl_make_wh_path(guest_path, tmp_a, PC_PATH_MAX) == 0 &&
+            pc_ovl_make_wh_path(lookup, tmp_a, PC_PATH_MAX) == 0 &&
             pc_ovl_join_host(ly->host_root, ly->root_len, tmp_a, tmp_b, PC_PATH_MAX) == 0 &&
             host_exists(tmp_b)) {
             rc = -ENOENT;
             break;
         }
-        if (pc_ovl_join_host(ly->host_root, ly->root_len, guest_path, tmp_b, PC_PATH_MAX) == 0) {
+        if (pc_ovl_join_host(ly->host_root, ly->root_len, lookup, tmp_b, PC_PATH_MAX) == 0) {
             struct stat st;
             if (host_lstat(tmp_b, &st) == 0) {
                 if (S_ISCHR(st.st_mode) && st.st_rdev == 0u) {
@@ -207,11 +297,12 @@ int pc_overlay_resolve_host(const char *guest_path, char *host_out, size_t cap, 
                 break;
             }
         }
-        if (layer_blocks_ancestors(ly, guest_path, tmp_a, tmp_b)) {
+        if (layer_blocks_ancestors(ly, lookup, tmp_a, tmp_b)) {
             rc = -ENOENT;
             break;
         }
     }
+    pc_scratch_free(eff, PC_PATH_MAX);
     pc_scratch_free(tmp_a, PC_PATH_MAX);
     pc_scratch_free(tmp_b, PC_PATH_MAX);
     return rc;
@@ -345,23 +436,37 @@ static int copy_up_file(const char *src_host, const char *dst_host, uint32_t mod
 }
 
 int pc_overlay_prepare_open_write(const char *guest_path, long flags, char *host_out, size_t cap) {
+    pc_overlay_reload();
+    char *eff = pc_scratch_alloc(PC_PATH_MAX);
+    if (!eff) return -ENOMEM;
+    const char *target = guest_path;
+    if (pc_ovl_rewrite_bind(&g_ovl, g_pc.euid, guest_path, eff, PC_PATH_MAX)) {
+        target = eff;
+    }
     if (!g_ovl.has_upper) {
-        return pc_ovl_join_host(g_pc.root, g_pc.root_len, guest_path, host_out, cap);
+        int jr = pc_ovl_join_host(g_pc.root, g_pc.root_len, target, host_out, cap);
+        pc_scratch_free(eff, PC_PATH_MAX);
+        return jr;
     }
     char *src = pc_scratch_alloc(PC_PATH_MAX);
-    if (!src) return -ENOMEM;
+    if (!src) {
+        pc_scratch_free(eff, PC_PATH_MAX);
+        return -ENOMEM;
+    }
     int src_layer = -1;
-    int rres = pc_overlay_resolve_host(guest_path, src, PC_PATH_MAX, &src_layer);
+    int rres = pc_overlay_resolve_host(target, src, PC_PATH_MAX, &src_layer);
     if (rres != 0 && !(flags & O_CREAT)) {
         pc_scratch_free(src, PC_PATH_MAX);
+        pc_scratch_free(eff, PC_PATH_MAX);
         return rres;
     }
-    ensure_upper_parents(guest_path);
-    if (flags & O_CREAT) clear_upper_whiteout(guest_path);
+    ensure_upper_parents(target);
+    if (flags & O_CREAT) clear_upper_whiteout(target);
     const pc_ovl_layer_t *up = &g_ovl.layers[g_ovl.upper_idx];
-    int jr = pc_ovl_join_host(up->host_root, up->root_len, guest_path, host_out, cap);
+    int jr = pc_ovl_join_host(up->host_root, up->root_len, target, host_out, cap);
     if (jr != 0) {
         pc_scratch_free(src, PC_PATH_MAX);
+        pc_scratch_free(eff, PC_PATH_MAX);
         return -ENAMETOOLONG;
     }
     if (rres == 0 && src_layer != (int)g_ovl.upper_idx) {
@@ -371,100 +476,196 @@ int pc_overlay_prepare_open_write(const char *guest_path, long flags, char *host
                 int cr = copy_up_file(src, host_out, (uint32_t)st.st_mode);
                 if (cr != 0) {
                     pc_scratch_free(src, PC_PATH_MAX);
+                    pc_scratch_free(eff, PC_PATH_MAX);
                     return cr;
                 }
             }
         }
     }
     pc_scratch_free(src, PC_PATH_MAX);
+    pc_scratch_free(eff, PC_PATH_MAX);
     return 0;
 }
 
 int pc_overlay_prepare_create(const char *guest_path, char *host_out, size_t cap) {
-    if (!g_ovl.has_upper) {
-        return pc_ovl_join_host(g_pc.root, g_pc.root_len, guest_path, host_out, cap);
+    pc_overlay_reload();
+    char *eff = pc_scratch_alloc(PC_PATH_MAX);
+    if (!eff) return -ENOMEM;
+    const char *target = guest_path;
+    if (pc_ovl_rewrite_bind(&g_ovl, g_pc.euid, guest_path, eff, PC_PATH_MAX)) {
+        target = eff;
     }
-    ensure_upper_parents(guest_path);
-    clear_upper_whiteout(guest_path);
+    if (!g_ovl.has_upper) {
+        int jr = pc_ovl_join_host(g_pc.root, g_pc.root_len, target, host_out, cap);
+        pc_scratch_free(eff, PC_PATH_MAX);
+        return jr;
+    }
+    ensure_upper_parents(target);
+    clear_upper_whiteout(target);
     const pc_ovl_layer_t *up = &g_ovl.layers[g_ovl.upper_idx];
-    return pc_ovl_join_host(up->host_root, up->root_len, guest_path, host_out, cap) == 0
+    int rc = pc_ovl_join_host(up->host_root, up->root_len, target, host_out, cap) == 0
         ? 0 : -ENAMETOOLONG;
+    pc_scratch_free(eff, PC_PATH_MAX);
+    return rc;
 }
 
 long pc_overlay_unlinkat(const char *guest_path, long flags) {
+    pc_overlay_reload();
+    char *eff = pc_scratch_alloc(PC_PATH_MAX);
     char *tmp = pc_scratch_alloc(PC_PATH_MAX);
-    if (!tmp) return -ENOMEM;
+    if (!eff || !tmp) {
+        if (eff) pc_scratch_free(eff, PC_PATH_MAX);
+        if (tmp) pc_scratch_free(tmp, PC_PATH_MAX);
+        return -ENOMEM;
+    }
+    const char *target = guest_path;
+    if (g_ovl.enabled && pc_ovl_rewrite_bind(&g_ovl, g_pc.euid, guest_path, eff, PC_PATH_MAX) == 1) {
+        target = eff;
+    }
     int src_layer = -1;
-    int rres = pc_overlay_resolve_host(guest_path, tmp, PC_PATH_MAX, &src_layer);
+    int rres = pc_overlay_resolve_host(target, tmp, PC_PATH_MAX, &src_layer);
     if (rres != 0) {
         pc_scratch_free(tmp, PC_PATH_MAX);
+        pc_scratch_free(eff, PC_PATH_MAX);
         return rres;
     }
     if (!g_ovl.has_upper) {
         long r = pc_sys3(__NR_unlinkat, PC_OVL_AT_FDCWD, tmp, flags);
         pc_scratch_free(tmp, PC_PATH_MAX);
+        pc_scratch_free(eff, PC_PATH_MAX);
         return r;
     }
     const pc_ovl_layer_t *up = &g_ovl.layers[g_ovl.upper_idx];
     long r = 0;
-    if (pc_ovl_join_host(up->host_root, up->root_len, guest_path, tmp, PC_PATH_MAX) == 0 &&
+    if (pc_ovl_join_host(up->host_root, up->root_len, target, tmp, PC_PATH_MAX) == 0 &&
         host_exists(tmp)) {
         r = pc_sys3(__NR_unlinkat, PC_OVL_AT_FDCWD, tmp, flags);
     }
     pc_scratch_free(tmp, PC_PATH_MAX);
-    if (r == 0 && exists_below_upper(guest_path)) {
-        r = create_upper_whiteout(guest_path);
+    if (r == 0 && exists_below_upper(target)) {
+        r = create_upper_whiteout(target);
     }
+    pc_scratch_free(eff, PC_PATH_MAX);
     return r;
 }
 
 long pc_overlay_rename(const char *old_guest, const char *new_guest, long flags) {
+    pc_overlay_reload();
+    char *eff_old = pc_scratch_alloc(PC_PATH_MAX);
+    char *eff_new = pc_scratch_alloc(PC_PATH_MAX);
     char *src = pc_scratch_alloc(PC_PATH_MAX);
     char *old_u = pc_scratch_alloc(PC_PATH_MAX);
     char *new_u = pc_scratch_alloc(PC_PATH_MAX);
-    if (!src || !old_u || !new_u) {
+    if (!eff_old || !eff_new || !src || !old_u || !new_u) {
+        if (eff_old) pc_scratch_free(eff_old, PC_PATH_MAX);
+        if (eff_new) pc_scratch_free(eff_new, PC_PATH_MAX);
         if (src) pc_scratch_free(src, PC_PATH_MAX);
         if (old_u) pc_scratch_free(old_u, PC_PATH_MAX);
         if (new_u) pc_scratch_free(new_u, PC_PATH_MAX);
         return -ENOMEM;
     }
+    const char *t_old = old_guest;
+    const char *t_new = new_guest;
+    if (g_ovl.enabled && pc_ovl_rewrite_bind(&g_ovl, g_pc.euid, old_guest, eff_old, PC_PATH_MAX) == 1) {
+        t_old = eff_old;
+    }
+    if (g_ovl.enabled && pc_ovl_rewrite_bind(&g_ovl, g_pc.euid, new_guest, eff_new, PC_PATH_MAX) == 1) {
+        t_new = eff_new;
+    }
     int src_layer = -1;
-    int rres = pc_overlay_resolve_host(old_guest, src, PC_PATH_MAX, &src_layer);
+    int rres = pc_overlay_resolve_host(t_old, src, PC_PATH_MAX, &src_layer);
     if (rres != 0) {
         pc_scratch_free(src, PC_PATH_MAX);
         pc_scratch_free(old_u, PC_PATH_MAX);
         pc_scratch_free(new_u, PC_PATH_MAX);
+        pc_scratch_free(eff_old, PC_PATH_MAX);
+        pc_scratch_free(eff_new, PC_PATH_MAX);
         return rres;
     }
     if (!g_ovl.has_upper) {
-        int jr = pc_ovl_join_host(g_pc.root, g_pc.root_len, new_guest, new_u, PC_PATH_MAX);
+        int jr = pc_ovl_join_host(g_pc.root, g_pc.root_len, t_new, new_u, PC_PATH_MAX);
         long r = (jr == 0) ? pc_sys5(__NR_renameat2, PC_OVL_AT_FDCWD, src,
                                      PC_OVL_AT_FDCWD, new_u, flags) : -ENAMETOOLONG;
         pc_scratch_free(src, PC_PATH_MAX);
         pc_scratch_free(old_u, PC_PATH_MAX);
         pc_scratch_free(new_u, PC_PATH_MAX);
+        pc_scratch_free(eff_old, PC_PATH_MAX);
+        pc_scratch_free(eff_new, PC_PATH_MAX);
         return r;
     }
-    ensure_upper_parents(old_guest);
-    ensure_upper_parents(new_guest);
-    clear_upper_whiteout(new_guest);
+    ensure_upper_parents(t_old);
+    ensure_upper_parents(t_new);
+    clear_upper_whiteout(t_new);
     const pc_ovl_layer_t *up = &g_ovl.layers[g_ovl.upper_idx];
-    if (pc_ovl_join_host(up->host_root, up->root_len, old_guest, old_u, PC_PATH_MAX) != 0 ||
-        pc_ovl_join_host(up->host_root, up->root_len, new_guest, new_u, PC_PATH_MAX) != 0) {
+    if (pc_ovl_join_host(up->host_root, up->root_len, t_old, old_u, PC_PATH_MAX) != 0 ||
+        pc_ovl_join_host(up->host_root, up->root_len, t_new, new_u, PC_PATH_MAX) != 0) {
         pc_scratch_free(src, PC_PATH_MAX);
         pc_scratch_free(old_u, PC_PATH_MAX);
         pc_scratch_free(new_u, PC_PATH_MAX);
+        pc_scratch_free(eff_old, PC_PATH_MAX);
+        pc_scratch_free(eff_new, PC_PATH_MAX);
         return -ENAMETOOLONG;
     }
     if (src_layer != (int)g_ovl.upper_idx) {
         struct stat st;
-        if (host_lstat(src, &st) == 0 && S_ISREG(st.st_mode)) {
-            int cr = copy_up_file(src, old_u, (uint32_t)st.st_mode);
-            if (cr != 0) {
+        if (host_lstat(src, &st) == 0) {
+            if (S_ISREG(st.st_mode)) {
+                int cr = copy_up_file(src, old_u, (uint32_t)st.st_mode);
+                if (cr != 0) {
+                    pc_scratch_free(src, PC_PATH_MAX);
+                    pc_scratch_free(old_u, PC_PATH_MAX);
+                    pc_scratch_free(new_u, PC_PATH_MAX);
+                    pc_scratch_free(eff_old, PC_PATH_MAX);
+                    pc_scratch_free(eff_new, PC_PATH_MAX);
+                    return cr;
+                }
+            } else if (S_ISLNK(st.st_mode)) {
+                char *linkbuf = pc_scratch_alloc(PC_PATH_MAX);
+                if (!linkbuf) {
+                    pc_scratch_free(src, PC_PATH_MAX);
+                    pc_scratch_free(old_u, PC_PATH_MAX);
+                    pc_scratch_free(new_u, PC_PATH_MAX);
+                    pc_scratch_free(eff_old, PC_PATH_MAX);
+                    pc_scratch_free(eff_new, PC_PATH_MAX);
+                    return -ENOMEM;
+                }
+                long ln = pc_sys4(__NR_readlinkat, PC_OVL_AT_FDCWD, src, linkbuf, PC_PATH_MAX - 1);
+                if (ln < 0) {
+                    pc_scratch_free(linkbuf, PC_PATH_MAX);
+                    pc_scratch_free(src, PC_PATH_MAX);
+                    pc_scratch_free(old_u, PC_PATH_MAX);
+                    pc_scratch_free(new_u, PC_PATH_MAX);
+                    pc_scratch_free(eff_old, PC_PATH_MAX);
+                    pc_scratch_free(eff_new, PC_PATH_MAX);
+                    return (int)ln;
+                }
+                linkbuf[ln] = '\0';
+                (void)pc_sys3(__NR_unlinkat, PC_OVL_AT_FDCWD, old_u, 0);
+                long sr = pc_sys3(__NR_symlinkat, linkbuf, PC_OVL_AT_FDCWD, old_u);
+                pc_scratch_free(linkbuf, PC_PATH_MAX);
+                if (sr < 0) {
+                    pc_scratch_free(src, PC_PATH_MAX);
+                    pc_scratch_free(old_u, PC_PATH_MAX);
+                    pc_scratch_free(new_u, PC_PATH_MAX);
+                    pc_scratch_free(eff_old, PC_PATH_MAX);
+                    pc_scratch_free(eff_new, PC_PATH_MAX);
+                    return (int)sr;
+                }
+            } else if (S_ISDIR(st.st_mode)) {
+                /* 遵循 redirect_dir=off 语义：下层目录重命名显式返回 -EXDEV */
                 pc_scratch_free(src, PC_PATH_MAX);
                 pc_scratch_free(old_u, PC_PATH_MAX);
                 pc_scratch_free(new_u, PC_PATH_MAX);
-                return cr;
+                pc_scratch_free(eff_old, PC_PATH_MAX);
+                pc_scratch_free(eff_new, PC_PATH_MAX);
+                return -EXDEV;
+            } else {
+                pc_scratch_free(src, PC_PATH_MAX);
+                pc_scratch_free(old_u, PC_PATH_MAX);
+                pc_scratch_free(new_u, PC_PATH_MAX);
+                pc_scratch_free(eff_old, PC_PATH_MAX);
+                pc_scratch_free(eff_new, PC_PATH_MAX);
+                return -EXDEV;
             }
         }
     }
@@ -472,9 +673,11 @@ long pc_overlay_rename(const char *old_guest, const char *new_guest, long flags)
     pc_scratch_free(src, PC_PATH_MAX);
     pc_scratch_free(old_u, PC_PATH_MAX);
     pc_scratch_free(new_u, PC_PATH_MAX);
-    if (r == 0 && exists_below_upper(old_guest)) {
-        r = create_upper_whiteout(old_guest);
+    if (r == 0 && exists_below_upper(t_old)) {
+        r = create_upper_whiteout(t_old);
     }
+    pc_scratch_free(eff_old, PC_PATH_MAX);
+    pc_scratch_free(eff_new, PC_PATH_MAX);
     return r;
 }
 
@@ -649,6 +852,7 @@ static int resolve_dir_guest_for_getdents(long fd, char *out, size_t cap) {
 }
 
 long pc_overlay_getdents64(long fd, void *ubuf, size_t count) {
+    pc_overlay_reload();
     if (!g_ovl.enabled || !ubuf || count == 0u) return PC_PASS_DEFAULT;
     int ifd = (int)fd;
     char *gdir = pc_scratch_alloc(PC_PATH_MAX);
@@ -656,6 +860,13 @@ long pc_overlay_getdents64(long fd, void *ubuf, size_t count) {
     if (resolve_dir_guest_for_getdents(ifd, gdir, PC_PATH_MAX) != 0) {
         pc_scratch_free(gdir, PC_PATH_MAX);
         return PC_PASS_DEFAULT;
+    }
+    char *mapped = pc_scratch_alloc(PC_PATH_MAX);
+    if (mapped) {
+        if (pc_ovl_rewrite_bind(&g_ovl, g_pc.euid, gdir, mapped, PC_PATH_MAX)) {
+            pc_strlcpy(gdir, mapped, PC_PATH_MAX);
+        }
+        pc_scratch_free(mapped, PC_PATH_MAX);
     }
     if (pc_has_prefix_dir(gdir, "/proc") ||
         pc_has_prefix_dir(gdir, "/sys/fs/selinux") ||

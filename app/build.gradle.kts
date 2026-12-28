@@ -12,6 +12,19 @@ android {
         minSdk = 34
         targetSdk = 34
         ndk { abiFilters += "arm64-v8a" }
+        // 编译期注入 git 提交短哈希，供纯 GitHub Actions 符号化闭环定位符号包
+        val gitSha = providers.gradleProperty("pc.gitSha")
+            .orElse(providers.exec {
+                commandLine("git", "rev-parse", "--short=12", "HEAD")
+                isIgnoreExitValue = true
+            }.standardOutput.asText.map { it.trim() })
+            .getOrElse("")
+            .lowercase()
+            .let { if (Regex("^[0-9a-f]{7,40}$").matches(it)) it else "0000000" }
+        buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitSha\"")
+    }
+    buildFeatures {
+        buildConfig = true
     }
     packaging {
         jniLibs {
@@ -36,6 +49,9 @@ android {
             matchingFallbacks += "release"
         }
     }
+    // qa 复用 debug 源集中的验收钩子，release 仅编译空实现实现构建期剥离
+    sourceSets["qa"].java.directories.add("src/debug/java")
+    sourceSets["qa"].kotlin.directories.add("src/debug/java")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -47,7 +63,8 @@ android {
 val pcGuestPrograms = listOf(
     "guest_init", "pc_gfxdemo", "pc_testservice", "pc_bindertest", "t_exec",
     "t_syscall", "t_vpid", "pc_soak", "t_exec_static", "pc_codecd", "pc_codectest",
-    "pc_audiotest", "pc_sensortest", "pc_inputtest", "pc_overlay_test",
+    "pc_audiotest", "pc_sensortest", "pc_inputtest", "pc_overlay_test", "pc_ksu_test",
+    "pc_resetprop", "pc_vmount", "pc_zygisk_harness", "libpc_zygisk_sample.so", "pc_meta_test",
 )
 val syncGuestAssets = tasks.register("syncGuestAssets") {
     description = "Copy freshly built guest programs into src/main/assets"

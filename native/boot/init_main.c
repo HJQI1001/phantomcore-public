@@ -296,14 +296,48 @@ static int ctl_exec(const char *files, const char *cmd, const char *nonce) {
     return rc & 0xff;
 }
 
+/* 发送任意 ctl 命令（供 QA/ADB 经真实 ctl.sock 验证 KSU 与 Overlay 控制面） */
+static int ctl_raw_cmd(const char *files, uint16_t cmd, const char *payload, uint32_t plen) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/run/ctl.sock", files);
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
+        if (fd >= 0) close(fd);
+        printf("CTL_ERROR: cannot connect %s: %s\n", path, strerror(errno));
+        return 125;
+    }
+    if (pc_ctl_send(fd, cmd, 0, payload, plen, 0, 0) != 0) {
+        close(fd);
+        printf("CTL_ERROR: send failed\n");
+        return 125;
+    }
+    static char buf[65536];
+    pc_ctl_hdr_t h;
+    int n = pc_ctl_recv(fd, &h, buf, sizeof buf - 1, 0, 0);
+    close(fd);
+    if (n < 0) {
+        printf("CTL_ERROR: no response\n");
+        return 125;
+    }
+    buf[n] = '\0';
+    printf("%d\n%s%s", h.status, buf, (n > 0 && buf[n - 1] != '\n') ? "\n" : "");
+    return h.status == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
-    const char *files = 0, *nlib = 0, *cmd = 0, *cmdfile = 0, *nonce = 0;
-    int client = 0, autostart = 1;
+    const char *files = 0, *nlib = 0, *cmd = 0, *cmdfile = 0, *nonce = 0, *payloadfile = 0;
+    int client = 0, autostart = 1, ctl_cmd = 0;
     for (int i = 1; i < argc; i++) {
         const char *v;
         if ((v = opt(argv[i], "--files="))) files = v;
         else if ((v = opt(argv[i], "--nlib="))) nlib = v;
         else if (strcmp(argv[i], "--ctl-exec") == 0) client = 1;
+        else if ((v = opt(argv[i], "--ctl-cmd="))) ctl_cmd = atoi(v);
+        else if ((v = opt(argv[i], "--payload-file="))) payloadfile = v;
         else if (strcmp(argv[i], "--no-autostart") == 0) autostart = 0;
         else if (strcmp(argv[i], "--debuggable") == 0) g_boot.debuggable = 1;
         else if ((v = opt(argv[i], "--backend="))) snprintf(g_boot.backend_req, sizeof g_boot.backend_req, "%s", v);
@@ -312,6 +346,22 @@ int main(int argc, char **argv) {
         else if ((v = opt(argv[i], "--nonce="))) nonce = v;
     }
     if (!files) { fprintf(stderr, "usage: libphantom_init.so --files=<dir> --nlib=<dir>\n"); return 2; }
+    if (ctl_cmd > 0) {
+        static char pbuf[65536];
+        uint32_t plen = 0;
+        if (payloadfile) {
+            int pfd = open(payloadfile, O_RDONLY | O_CLOEXEC);
+            if (pfd < 0) { printf("CTL_ERROR: cannot read payload %s: %s\n", payloadfile, strerror(errno)); return 125; }
+            while (plen < sizeof pbuf - 1) {
+                ssize_t r = read(pfd, pbuf + plen, sizeof pbuf - 1 - plen);
+                if (r <= 0) break;
+                plen += (uint32_t)r;
+            }
+            close(pfd);
+            pbuf[plen] = '\0';
+        }
+        return ctl_raw_cmd(files, (uint16_t)ctl_cmd, plen ? pbuf : 0, plen);
+    }
     if (client) {
         static char fbuf[65536];
         if (cmdfile) {

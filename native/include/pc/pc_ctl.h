@@ -9,7 +9,12 @@ enum pc_ctl_cmd {
     PC_CTL_SH_STDIN, PC_CTL_SH_STDOUT,
     PC_CTL_VPID_DUMP,       /* 只读：live/zombie/total_alloc/total_release + 条目 JSON */
     PC_CTL_BINDERD_STATS,   /* 只读：procs/nodes/refs/fd_count/txn_total/txn_failed/fd_passed */
-    PC_CTL_FDMAP_DUMP       /* 只读：cloaked fd 区间与引擎 fd 清单 */
+    PC_CTL_FDMAP_DUMP,      /* 只读：cloaked fd 区间与引擎 fd 清单 */
+    PC_CTL_KSU_SYNC = 10,   /* M3-1b：校验并原子同步 KSU 策略与 overlay umount_uid */
+    PC_CTL_KSU_STATUS = 11, /* M3-1b：只读查询 KSU 运行状态 JSON */
+    PC_CTL_OVL_RELOAD = 12, /* M3-1b：触发 overlay.cfg 刷新以使运行中视图热重载 */
+    PC_CTL_RESETPROP = 13,  /* M3-1c：虚拟 resetprop 读写共享属性区（支持 ro.* 原地更新） */
+    PC_CTL_VMOUNT = 14      /* M3-1c：虚拟 bind 绑定规则增删查（写入 overlay.cfg） */
 };
 typedef struct pc_ctl_hdr { uint32_t magic; uint16_t version, cmd; uint32_t len; int32_t status; } pc_ctl_hdr_t;
 #define PC_CTL_MAGIC 0x4C544350u /* "PCTL" */

@@ -1,0 +1,183 @@
+name: Crash Symbolize
+
+on:
+  issues:
+    types: [opened, edited]
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/crash-symbolize.yml'
+      - 'tools/symbolize_crash.py'
+  workflow_dispatch:
+    inputs:
+      sample_body:
+        description: Sample crash issue body
+        required: true
+        type: string
+      drill_mode:
+        description: Dispatch execution mode (normal or stripped_negative)
+        required: false
+        type: choice
+        default: normal
+        options:
+          - normal
+          - stripped_negative
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+jobs:
+  symbolize-self-test:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.drill_mode == 'stripped_negative')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install clang, llvm and zstd
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm zstd
+
+      - name: Verify symbolize_crash.py positive & stripped-archive rejection
+        env:
+          DRILL_MODE: ${{ inputs.drill_mode || 'pr_self_test' }}
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          cat > "${WORK}/probe.c" <<'EOF'
+          int pc_drill_crash_target(int v) { return v * 3 + 1; }
+          EOF
+          clang -g -shared -fPIC "${WORK}/probe.c" -o "${WORK}/libpc_drill.so"
+          clang -shared -fPIC -s "${WORK}/probe.c" -o "${WORK}/libpc_drill_stripped.so"
+          ADDR="$(llvm-nm -n "${WORK}/libpc_drill.so" | awk '/ [Tt] pc_drill_crash_target$/{sub(/^0+/,"",$1); print $1; exit}')"
+          cat > "${WORK}/issue.md" <<EOF
+          gitCommitSha: 1234567890ab
+          libpc_drill.so+0x${ADDR}
+          EOF
+          mkdir -p "${WORK}/s_good" "${WORK}/s_bad"
+          cp "${WORK}/libpc_drill.so" "${WORK}/s_good/libpc_drill.so"
+          cp "${WORK}/libpc_drill_stripped.so" "${WORK}/s_bad/libpc_drill.so"
+          tar -C "${WORK}/s_good" -cf - . | zstd -q -o "${WORK}/good.tar.zst"
+          tar -C "${WORK}/s_bad" -cf - . | zstd -q -o "${WORK}/bad.tar.zst"
+          SYM_BIN="$(command -v llvm-symbolizer)"
+          RE_BIN="$(command -v llvm-readelf)"
+          if [ "${DRILL_MODE}" = "stripped_negative" ]; then
+            # 负例演练：故意传入已 strip 符号包，必须显式失败变红
+            python3 tools/symbolize_crash.py \
+              --archive "${WORK}/bad.tar.zst" \
+              --issue "${WORK}/issue.md" \
+              --symbolizer "${SYM_BIN}" \
+              --readelf "${RE_BIN}"
+            exit 0
+          fi
+          python3 tools/symbolize_crash.py \
+            --archive "${WORK}/good.tar.zst" \
+            --issue "${WORK}/issue.md" \
+            --symbolizer "${SYM_BIN}" \
+            --readelf "${RE_BIN}" \
+            --out-md "${WORK}/out.md"
+          cat "${WORK}/out.md"
+          grep -q 'pc_drill_crash_target' "${WORK}/out.md"
+          grep -q '<!-- pc-symbolize-fp:' "${WORK}/out.md"
+          set +e
+          python3 tools/symbolize_crash.py \
+            --archive "${WORK}/bad.tar.zst" \
+            --issue "${WORK}/issue.md" \
+            --symbolizer "${SYM_BIN}" \
+            --readelf "${RE_BIN}"
+          RC=$?
+          set -e
+          if [ "${RC}" -ne 3 ]; then
+            echo "ERROR: expected exit code 3 on stripped archive, got ${RC}" >&2
+            exit 1
+          fi
+          echo "SYMBOLIZER_SELF_TEST_PASS (positive=0, stripped_rc=3)"
+          rm -rf "${WORK}"
+
+  symbolize:
+    if: github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'crash') || (github.event_name == 'workflow_dispatch' && inputs.drill_mode == 'normal')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install llvm-symbolizer, llvm-readelf and zstd
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends llvm zstd
+
+      - name: Parse and validate crash issue body
+        env:
+          ISSUE_BODY: ${{ github.event_name == 'workflow_dispatch' && inputs.sample_body || github.event.issue.body }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "${ISSUE_BODY}" > /tmp/pc_issue.md
+          python3 tools/symbolize_crash.py --parse-issue --issue /tmp/pc_issue.md --out-json /tmp/pc_parsed.json
+          COMMIT_SHA="$(python3 -c 'import json; print(json.load(open("/tmp/pc_parsed.json"))["gitCommitSha"])')"
+          echo "COMMIT_SHA=${COMMIT_SHA}" >> "${GITHUB_ENV}"
+
+      - name: Locate exact gitCommitSha symbol archive across all Releases and artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="/tmp/phantomcore-symbols-${COMMIT_SHA}.tar.zst"
+          MATCH_LINE="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq \
+            ".[] | .tag_name as \$tag | .assets[] | select(.name | startswith(\"phantomcore-symbols-${COMMIT_SHA}\") and endswith(\".tar.zst\")) | \"\(.name) \(\$tag)\"" | head -n 1 || true)"
+          if [ -n "${MATCH_LINE}" ]; then
+            ASSET_NAME="${MATCH_LINE%% *}"
+            REL_TAG="${MATCH_LINE#* }"
+            echo "Downloading ${ASSET_NAME} from release ${REL_TAG}"
+            gh release download "${REL_TAG}" --pattern "${ASSET_NAME}" --dir /tmp
+            cp -f "/tmp/${ASSET_NAME}" "${ARCHIVE}"
+          else
+            ART_ID="$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=phantomcore-symbols-${COMMIT_SHA}" --jq \
+              '.artifacts[] | select(.expired == false) | .id' | head -n 1 || true)"
+            if [ -n "${ART_ID}" ]; then
+              echo "Downloading symbol artifact id=${ART_ID} for ${COMMIT_SHA}"
+              gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}/zip" > /tmp/pc_sym_art.zip
+              unzip -q -o /tmp/pc_sym_art.zip -d /tmp/pc_sym_art
+              FOUND="$(find /tmp/pc_sym_art -type f -name "phantomcore-symbols-${COMMIT_SHA}*.tar.zst" | head -n 1)"
+              [ -n "${FOUND}" ] || { echo "ERROR: artifact missing tar.zst" >&2; exit 1; }
+              cp -f "${FOUND}" "${ARCHIVE}"
+            else
+              echo "ERROR: no symbol archive found for gitCommitSha=${COMMIT_SHA} across Releases or artifacts" >&2
+              exit 1
+            fi
+          fi
+          SYM_BIN="$(command -v llvm-symbolizer)"
+          RE_BIN="$(command -v llvm-readelf)"
+          python3 tools/symbolize_crash.py \
+            --archive "${ARCHIVE}" \
+            --issue /tmp/pc_issue.md \
+            --symbolizer "${SYM_BIN}" \
+            --readelf "${RE_BIN}" \
+            --out-json /tmp/pc_sym.json \
+            --out-md /tmp/pc_sym.md
+          FP="$(python3 -c 'import json; print(json.load(open("/tmp/pc_sym.json"))["symbolizedFingerprint"])')"
+          echo "SYM_FP=${FP}" >> "${GITHUB_ENV}"
+
+      - name: Post symbolized comment with fingerprint deduplication
+        if: github.event_name == 'issues'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          EXISTING="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUM}/comments?per_page=100" --jq \
+            "[.[] | select(.body | contains(\"<!-- pc-symbolize-fp:${SYM_FP} -->\"))] | length")"
+          DUP_COUNT="$(gh issue list --state all --label "fingerprint:${SYM_FP}" --json number --jq "[.[] | select(.number != ${ISSUE_NUM})] | length")"
+          gh label create "symbolized" --color "0E8A16" --force || true
+          gh label create "fingerprint:${SYM_FP}" --color "1D76DB" --force || true
+          if [ "${DUP_COUNT}" -gt 0 ]; then
+            gh label create "duplicate" --color "CFD3D7" --force || true
+            gh issue edit "${ISSUE_NUM}" --add-label "symbolized,duplicate,fingerprint:${SYM_FP}"
+          else
+            gh issue edit "${ISSUE_NUM}" --add-label "symbolized,fingerprint:${SYM_FP}"
+          fi
+          if [ "${EXISTING}" -gt 0 ]; then
+            echo "SKIP_COMMENT: fingerprint ${SYM_FP} already commented on issue #${ISSUE_NUM}"
+          else
+            gh issue comment "${ISSUE_NUM}" --body-file /tmp/pc_sym.md
+          fi

@@ -62,6 +62,12 @@ class MainActivity : Activity() {
             text = "Status"
             setOnClickListener { runCmd(null, CtlClient.CMD_STATUS) }
         })
+        buttons.addView(Button(this).apply {
+            text = "KSU"
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, io.github.shtouq.phantomcore.ksu.KsuConsoleActivity::class.java))
+            }
+        })
         root.addView(buttons, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         surfaceView = GuestSurfaceView(this)
@@ -93,6 +99,7 @@ class MainActivity : Activity() {
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyPaceExtra(intent)
+        QaActionHook.handleIntent(applicationContext, intent, rootfsWorker)
         PpkDetector.addListener(ppkListener)
         refreshBanner() // 开机后重判
         if (intent?.getBooleanExtra("autostart", false) == true) startGuest(intent)
@@ -101,6 +108,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         applyPaceExtra(intent)
+        QaActionHook.handleIntent(applicationContext, intent, rootfsWorker)
         if (intent?.getBooleanExtra("autostart", false) == true) startGuest(intent)
     }
 

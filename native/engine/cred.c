@@ -24,6 +24,13 @@ void pc_cred_from_slot(void) {
     g_pc.ngroups = 0;
 }
 
+/* M3-1b: KSU GRANT_ROOT 原地更新虚拟凭据（不触碰宿主真实 Uid/Gid） */
+void pc_cred_grant_ksu(uint32_t target_uid, uint32_t target_gid) {
+    g_pc.ruid = g_pc.euid = g_pc.suid = g_pc.fsuid = target_uid;
+    g_pc.rgid = g_pc.egid = g_pc.sgid = g_pc.fsgid = target_gid;
+    sync_slot();
+}
+
 static int uid_ok(uint32_t v) { return v == g_pc.ruid || v == g_pc.euid || v == g_pc.suid; }
 static int gid_ok(uint32_t v) { return v == g_pc.rgid || v == g_pc.egid || v == g_pc.sgid; }
 

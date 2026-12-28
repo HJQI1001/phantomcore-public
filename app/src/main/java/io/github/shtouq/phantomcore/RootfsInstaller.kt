@@ -18,7 +18,8 @@ object RootfsInstaller {
     val GUEST_PROGRAMS = listOf(
         "guest_init", "pc_gfxdemo", "pc_testservice", "pc_bindertest",
         "t_exec", "t_exec_static", "t_syscall", "t_vpid", "pc_soak",
-        "pc_codecd", "pc_codectest", "pc_audiotest", "pc_sensortest", "pc_inputtest", "pc_overlay_test",
+        "pc_codecd", "pc_codectest", "pc_audiotest", "pc_sensortest", "pc_inputtest", "pc_overlay_test", "pc_ksu_test",
+        "pc_resetprop", "pc_vmount", "pc_zygisk_harness", "libpc_zygisk_sample.so", "pc_meta_test",
         "libvulkan_gfxstream.so"
     )
 

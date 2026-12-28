@@ -22,7 +22,8 @@ if(ANDROID)
     add_compile_options("-ffile-prefix-map=${CMAKE_ANDROID_NDK}=ndk")
   endif()
   add_link_options(-Wl,-z,common-page-size=16384 -Wl,-z,bti-report=error)
-  if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+  # RelWithDebInfo 在 intermediates/cxx/.../obj/ 保留 DWARF 符号供 ci-symbols.yml 归档，APK 由 AGP stripReleaseDebugSymbols 剥离
+  if(CMAKE_BUILD_TYPE STREQUAL "Release")
     add_link_options(-Wl,-s)
   endif()
 endif()
@@ -30,6 +31,9 @@ endif()
 set(PC_INC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/exe_as_lib.cmake)
+
+# 离线镜像工作台库（Android 与宿主单测共用）
+add_subdirectory(workbench)
 
 # 宿主单测只需要 engine 里的纯逻辑文件；其余目录依赖 bionic/NDK，仅在 Android 构建中加入
 if(ANDROID)

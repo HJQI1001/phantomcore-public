@@ -55,9 +55,16 @@ long pc_dispatch(long nr, const uint64_t a[6], ucontext_t *uc) {
         return pc_path_syscall(nr, a);
     case PC_NR_bind: case PC_NR_connect:
         return pc_sys_socketaddr(nr, a);
-    /* binder / libbinder 事务区 */
+    /* binder / KSU 虚拟驱动 / libbinder 事务区 */
     case PC_NR_ioctl:
+        if (pc_ksu_is_fd((long)a[0])) {
+            return pc_ksu_ioctl((long)a[0], (unsigned long)a[1], (void *)a[2]);
+        }
         return pc_binder_ioctl((long)a[0], (unsigned long)a[1], (void *)a[2]);
+    case PC_NR_reboot:
+        return pc_ksu_reboot(a);
+    case PC_NR_prctl:
+        return pc_ksu_prctl(a);
     case PC_NR_mmap:
         return pc_binder_mmap(a);
     /* 进程与 vpid */

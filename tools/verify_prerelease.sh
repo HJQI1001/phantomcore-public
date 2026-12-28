@@ -145,8 +145,8 @@ else pass "检查2 废弃测试路由/调试入口" "0 处"; fi
 if [[ -s "$EVDIR/c2_fake_data.txt" ]]; then review "检查2 疑似写死假数据" "$(wc -l < "$EVDIR/c2_fake_data.txt") 处，见 c2_fake_data.txt，需人工确认"
 else pass "检查2 疑似写死假数据" "0 处"; fi
 
-# N-01~N-09 不建占位目录
-( cd "$REPO" && find app native -type d 2>/dev/null ) | grep -iE '(^|/)(ksu|zygisk|overlay|overlayfs|fastboot|recovery|coherence|hal|gpu_probe|system_server|launcher|surfaceflinger|zygote)(/|$)' > "$EVDIR/c2_n_placeholder_dirs.txt" || true
+# N-01~N-09 不建占位目录（M3-1b 已按 docs/PHASE3_ARCH.md 立项 app/.../ksu/，其余未立项目录仍拦截）
+( cd "$REPO" && find app native -type d 2>/dev/null ) | grep -iE '(^|/)(zygisk|overlay|overlayfs|fastboot|recovery|coherence|hal|gpu_probe|system_server|launcher|surfaceflinger|zygote)(/|$)' > "$EVDIR/c2_n_placeholder_dirs.txt" || true
 ( cd "$REPO" && grep -rniE 'system_server|surfaceflinger|zygote64|launcher' app/src native --include='*.kt' --include='*.c' --include='*.h' 2>/dev/null ) > "$EVDIR/c2_phase1_out_of_scope_symbols.txt" || true
 if [[ -s "$EVDIR/c2_n_placeholder_dirs.txt" ]]; then fail "检查2 N-01~N-09 无占位目录" "见 c2_n_placeholder_dirs.txt"
 else pass "检查2 N-01~N-09 无占位目录" "0 个"; fi

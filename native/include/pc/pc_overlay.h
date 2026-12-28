@@ -8,10 +8,11 @@
 #include <string.h>
 #endif
 
-#define PC_OVL_MAX_MODULES     16u
-#define PC_OVL_MAX_LAYERS      18u /* 最多 16 个模块层 + 1 用户增量层 + 1 基础层 */
-#define PC_OVL_MAX_UMOUNT_UIDS 64u
-#define PC_OVL_STR_MAX         512u
+#define PC_OVL_MAX_MODULES     16u  /* 模块层数量上限，超出部分忽略并保持栈顺序 */
+#define PC_OVL_MAX_LAYERS      18u  /* 最多 16 个模块层 + 1 用户增量层 + 1 基础层 */
+#define PC_OVL_MAX_UMOUNT_UIDS 64u  /* 视图隔离 UID 列表上限，超出部分忽略 */
+#define PC_OVL_MAX_BINDS       32u  /* M3-1c：动态虚拟 bind 绑定规则上限 */
+#define PC_OVL_STR_MAX         512u /* 单条层根目录路径上限（含终止符），超长行忽略 */
 #define PC_OVL_WH_PREFIX       ".wh."
 #define PC_OVL_WH_PREFIX_LEN   4u
 #define PC_OVL_OPQ_NAME        ".wh..wh..opq"
@@ -29,11 +30,20 @@ typedef struct pc_ovl_layer {
     uint32_t root_len;
 } pc_ovl_layer_t;
 
+typedef struct pc_ovl_bind {
+    char     dst[PC_OVL_STR_MAX];
+    uint32_t dst_len;
+    char     src[PC_OVL_STR_MAX];
+    uint32_t src_len;
+} pc_ovl_bind_t;
+
 typedef struct pc_ovl_cfg {
     uint32_t       n_layers;
     pc_ovl_layer_t layers[PC_OVL_MAX_LAYERS];
     uint32_t       n_umount_uids;
     uint32_t       umount_uids[PC_OVL_MAX_UMOUNT_UIDS];
+    uint32_t       n_binds;
+    pc_ovl_bind_t  binds[PC_OVL_MAX_BINDS];
     int            has_upper;
     uint32_t       upper_idx;
     int            enabled;
@@ -128,6 +138,35 @@ static inline int pc_ovl_layer_visible(const pc_ovl_cfg_t *cfg, uint32_t idx, ui
     return 1;
 }
 
+/* 匹配层根目录前缀，兼容 Android /data/user/0/ 与 /data/data/ 双向别名 */
+static inline int pc_ovl_match_prefix_alias(const char *host, const char *pref, size_t rl,
+                                            const char **rest_out) {
+    if (strncmp(host, pref, rl) == 0 && (host[rl] == '\0' || host[rl] == '/')) {
+        *rest_out = host + rl;
+        return 1;
+    }
+    static const char kUser0[] = "/data/user/0/";
+    static const char kData[]  = "/data/data/";
+    const size_t l_u0 = sizeof(kUser0) - 1u;
+    const size_t l_dt = sizeof(kData) - 1u;
+    if (rl > l_u0 && strncmp(pref, kUser0, l_u0) == 0 && strncmp(host, kData, l_dt) == 0) {
+        size_t tail = rl - l_u0;
+        if (strncmp(host + l_dt, pref + l_u0, tail) == 0 &&
+            (host[l_dt + tail] == '\0' || host[l_dt + tail] == '/')) {
+            *rest_out = host + l_dt + tail;
+            return 1;
+        }
+    } else if (rl > l_dt && strncmp(pref, kData, l_dt) == 0 && strncmp(host, kUser0, l_u0) == 0) {
+        size_t tail = rl - l_dt;
+        if (strncmp(host + l_u0, pref + l_dt, tail) == 0 &&
+            (host[l_u0 + tail] == '\0' || host[l_u0 + tail] == '/')) {
+            *rest_out = host + l_u0 + tail;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* 将属于任意层根目录的宿主路径还原为 Guest 规范路径 */
 static inline int pc_ovl_strip_host_prefix(const pc_ovl_cfg_t *cfg, const char *host_path,
                                            char *out, size_t cap) {
@@ -135,9 +174,8 @@ static inline int pc_ovl_strip_host_prefix(const pc_ovl_cfg_t *cfg, const char *
     for (uint32_t i = 0; i < cfg->n_layers; i++) {
         size_t rl = cfg->layers[i].root_len;
         if (rl == 0u) continue;
-        if (strncmp(host_path, cfg->layers[i].host_root, rl) == 0 &&
-            (host_path[rl] == '\0' || host_path[rl] == '/')) {
-            const char *rest = host_path + rl;
+        const char *rest = 0;
+        if (pc_ovl_match_prefix_alias(host_path, cfg->layers[i].host_root, rl, &rest)) {
             if (rest[0] == '\0') {
                 out[0] = '/';
                 out[1] = '\0';
@@ -195,7 +233,60 @@ static inline int pc_ovl_parse_u32(const char *s, size_t len, uint32_t *out) {
     return 1;
 }
 
-/* 解析 overlay.cfg 文本（module=<abs> / upper=<abs> / umount_uid=<u32>） */
+/* 校验虚拟 bind 路径：必须为非根绝对 Guest 路径，禁 .. / 控制字符 / 保护目录 */
+static inline int pc_ovl_bind_path_ok(const char *p) {
+    if (!p || p[0] != '/' || p[1] == '\0') return 0;
+    size_t len = 0u;
+    while (p[len] != '\0') {
+        unsigned char c = (unsigned char)p[len];
+        if (len + 1u >= PC_OVL_STR_MAX) return 0;
+        if (c < 0x20u || c == 0x7Fu || c == '=') return 0;
+        len++;
+    }
+    /* 拒绝任何 .. 路径段 */
+    size_t i = 0u;
+    while (i < len) {
+        while (i < len && p[i] == '/') i++;
+        size_t s = i;
+        while (i < len && p[i] != '/') i++;
+        if (i - s == 2u && p[s] == '.' && p[s + 1u] == '.') return 0;
+    }
+    if ((len == 5u && memcmp(p, "/proc", 5u) == 0) ||
+        (len > 5u && memcmp(p, "/proc/", 6u) == 0)) return 0;
+    if ((len == 4u && memcmp(p, "/sys", 4u) == 0) ||
+        (len > 4u && memcmp(p, "/sys/", 5u) == 0)) return 0;
+    if ((len == 4u && memcmp(p, "/dev", 4u) == 0) ||
+        (len > 4u && memcmp(p, "/dev/", 5u) == 0)) return 0;
+    return 1;
+}
+
+/* 按最长 dst 前缀重写 Guest 路径；umount_modules UID 直接绕过全部动态 bind */
+static inline int pc_ovl_rewrite_bind(const pc_ovl_cfg_t *cfg, uint32_t vuid,
+                                      const char *guest_path, char *out, size_t cap) {
+    if (!cfg || !guest_path || !out || guest_path[0] != '/' || cfg->n_binds == 0u) return 0;
+    if (pc_ovl_uid_is_umounted(cfg, vuid)) return 0;
+    int best = -1;
+    uint32_t best_len = 0u;
+    for (uint32_t i = 0u; i < cfg->n_binds; i++) {
+        uint32_t dl = cfg->binds[i].dst_len;
+        if (dl == 0u || dl < best_len) continue;
+        if (strncmp(guest_path, cfg->binds[i].dst, dl) == 0 &&
+            (guest_path[dl] == '\0' || guest_path[dl] == '/')) {
+            best = (int)i;
+            best_len = dl;
+        }
+    }
+    if (best < 0) return 0;
+    const pc_ovl_bind_t *b = &cfg->binds[best];
+    const char *rest = guest_path + b->dst_len;
+    size_t rlen = strlen(rest);
+    if (b->src_len + rlen + 1u > cap) return 0;
+    memcpy(out, b->src, b->src_len);
+    memcpy(out + b->src_len, rest, rlen + 1u);
+    return 1;
+}
+
+/* 解析 overlay.cfg 文本（module=<abs> / upper=<abs> / umount_uid=<u32> / bind=<dst>=<src>） */
 static inline int pc_ovl_parse_cfg_text(const char *text, size_t len,
                                         const char *base_root, pc_ovl_cfg_t *out) {
     if (!out || !base_root || base_root[0] != '/') return -1;
@@ -247,6 +338,40 @@ static inline int pc_ovl_parse_cfg_text(const char *text, size_t len,
                 out->n_umount_uids < PC_OVL_MAX_UMOUNT_UIDS) {
                 out->umount_uids[out->n_umount_uids++] = uid;
             }
+        } else if (line_len > 5u && strncmp(text + s, "bind=", 5u) == 0) {
+            const char *bp = text + s + 5u;
+            size_t bl = line_len - 5u;
+            size_t eq = 0u;
+            while (eq < bl && bp[eq] != '=') eq++;
+            if (eq > 0u && eq + 1u < bl && eq < PC_OVL_STR_MAX && (bl - eq - 1u) < PC_OVL_STR_MAX) {
+                char dst_raw[PC_OVL_STR_MAX], src_raw[PC_OVL_STR_MAX];
+                char dst_c[PC_OVL_STR_MAX], src_c[PC_OVL_STR_MAX];
+                uint32_t dlen = 0u, slen = 0u;
+                memcpy(dst_raw, bp, eq);
+                dst_raw[eq] = '\0';
+                memcpy(src_raw, bp + eq + 1u, bl - eq - 1u);
+                src_raw[bl - eq - 1u] = '\0';
+                if (pc_ovl_copy_root(dst_raw, dst_c, sizeof(dst_c), &dlen) == 0 &&
+                    pc_ovl_copy_root(src_raw, src_c, sizeof(src_c), &slen) == 0 &&
+                    pc_ovl_bind_path_ok(dst_c) && pc_ovl_bind_path_ok(src_c)) {
+                    int updated = 0;
+                    for (uint32_t bi = 0u; bi < out->n_binds; bi++) {
+                        if (strcmp(out->binds[bi].dst, dst_c) == 0) {
+                            memcpy(out->binds[bi].src, src_c, slen + 1u);
+                            out->binds[bi].src_len = slen;
+                            updated = 1;
+                            break;
+                        }
+                    }
+                    if (!updated && out->n_binds < PC_OVL_MAX_BINDS) {
+                        pc_ovl_bind_t *nb = &out->binds[out->n_binds++];
+                        memcpy(nb->dst, dst_c, dlen + 1u);
+                        nb->dst_len = dlen;
+                        memcpy(nb->src, src_c, slen + 1u);
+                        nb->src_len = slen;
+                    }
+                }
+            }
         }
     }
 
@@ -267,7 +392,7 @@ static inline int pc_ovl_parse_cfg_text(const char *text, size_t len,
     base->kind = PC_OVL_LAYER_BASE;
     idx++;
     out->n_layers = idx;
-    out->enabled = (n_mods > 0u || has_upper) ? 1 : 0;
+    out->enabled = (n_mods > 0u || has_upper || out->n_binds > 0u) ? 1 : 0;
     return 0;
 }
 

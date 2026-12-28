@@ -172,6 +172,95 @@ int main(void) {
     snprintf(p, sizeof(p), "%s/old.txt", d_opq_b); unlink(p);
     rmdir(d_opq); rmdir(d_opq_b); rmdir(d_m2); rmdir(d_m1); rmdir(d_up); rmdir(d_bs); rmdir(root);
 
+    /* 5. 边界测试：超限模块数、超限 umount_uid、超长路径与非法 UID */
+    char big_cfg[8192];
+    size_t bpos = 0u;
+    for (int i = 0; i < 20; i++) {
+        int n = snprintf(big_cfg + bpos, sizeof(big_cfg) - bpos, "module=/tmp/m_%d\n", i);
+        assert(n > 0 && bpos + (size_t)n < sizeof(big_cfg));
+        bpos += (size_t)n;
+    }
+    bpos += (size_t)snprintf(big_cfg + bpos, sizeof(big_cfg) - bpos, "upper=/tmp/up_cap\n");
+    for (int i = 0; i < 70; i++) {
+        int n = snprintf(big_cfg + bpos, sizeof(big_cfg) - bpos, "umount_uid=%d\n", 10000 + i);
+        assert(n > 0 && bpos + (size_t)n < sizeof(big_cfg));
+        bpos += (size_t)n;
+    }
+    /* 超长路径与非法 umount_uid 行须被安全忽略 */
+    bpos += (size_t)snprintf(big_cfg + bpos, sizeof(big_cfg) - bpos, "module=/");
+    for (int i = 0; i < 520; i++) big_cfg[bpos++] = 'a';
+    big_cfg[bpos++] = '\n';
+    bpos += (size_t)snprintf(big_cfg + bpos, sizeof(big_cfg) - bpos,
+                             "umount_uid=abc\numount_uid=-1\numount_uid=99999999999999\n");
+    big_cfg[bpos] = '\0';
+
+    pc_ovl_cfg_t bcfg;
+    assert(pc_ovl_parse_cfg_text(big_cfg, bpos, "/tmp/base_cap", &bcfg) == 0);
+    assert(bcfg.n_layers == PC_OVL_MAX_LAYERS);
+    assert(bcfg.has_upper == 1 && bcfg.upper_idx == PC_OVL_MAX_MODULES);
+    assert(bcfg.layers[PC_OVL_MAX_LAYERS - 1u].kind == PC_OVL_LAYER_BASE);
+    assert(bcfg.n_umount_uids == PC_OVL_MAX_UMOUNT_UIDS);
+    assert(pc_ovl_uid_is_umounted(&bcfg, 10000u) == 1);
+    assert(pc_ovl_uid_is_umounted(&bcfg, 10063u) == 1);
+    assert(pc_ovl_uid_is_umounted(&bcfg, 10064u) == 0);
+    assert(pc_ovl_parse_cfg_text("", 0u, "relative/path", &bcfg) != 0);
+
+    /* 6. M3-1c: 虚拟 bind= 解析、最长前缀匹配、去重覆盖、上限与隔离绕过 */
+    assert(pc_ovl_bind_path_ok("/system/etc/foo") == 1);
+    assert(pc_ovl_bind_path_ok("/") == 0);
+    assert(pc_ovl_bind_path_ok("rel/path") == 0);
+    assert(pc_ovl_bind_path_ok("/system/../etc/foo") == 0);
+    assert(pc_ovl_bind_path_ok("/proc/1/status") == 0);
+    assert(pc_ovl_bind_path_ok("/sys/class") == 0);
+    assert(pc_ovl_bind_path_ok("/dev/binder") == 0);
+    assert(pc_ovl_bind_path_ok("/system/a=b") == 0);
+
+    const char *bind_cfg_txt =
+        "umount_uid=10088\n"
+        "bind=/system/etc=/data/local/tmp/old_etc\n"
+        "bind=/system/etc=/data/local/tmp/new_etc\n"
+        "bind=/system/etc/sub=/data/local/tmp/sub_dir\n"
+        "bind=/proc/self=/data/local/tmp/bad\n"
+        "bind=/system/../x=/data/local/tmp/bad2\n"
+        "bind=relative=/data/local/tmp/bad3\n";
+    pc_ovl_cfg_t bind_cfg;
+    assert(pc_ovl_parse_cfg_text(bind_cfg_txt, strlen(bind_cfg_txt), "/tmp/base_bind", &bind_cfg) == 0);
+    assert(bind_cfg.enabled == 1);
+    assert(bind_cfg.n_binds == 2u);
+    char mapped[512];
+    assert(pc_ovl_rewrite_bind(&bind_cfg, 2000u, "/system/etc/a.conf", mapped, sizeof(mapped)) == 1);
+    assert(strcmp(mapped, "/data/local/tmp/new_etc/a.conf") == 0);
+    assert(pc_ovl_rewrite_bind(&bind_cfg, 2000u, "/system/etc/sub/b.conf", mapped, sizeof(mapped)) == 1);
+    assert(strcmp(mapped, "/data/local/tmp/sub_dir/b.conf") == 0);
+    assert(pc_ovl_rewrite_bind(&bind_cfg, 10088u, "/system/etc/a.conf", mapped, sizeof(mapped)) == 0);
+
+    char cap_bind_txt[4096]; /* PC_ALLOW:宿主单测配置文本缓冲，与页大小无关 */
+    size_t cbpos = 0u;
+    for (int i = 0; i < 40; i++) {
+        int n = snprintf(cap_bind_txt + cbpos, sizeof(cap_bind_txt) - cbpos,
+                         "bind=/dst_%d=/src_%d\n", i, i);
+        assert(n > 0 && cbpos + (size_t)n < sizeof(cap_bind_txt));
+        cbpos += (size_t)n;
+    }
+    pc_ovl_cfg_t cap_bind_cfg;
+    assert(pc_ovl_parse_cfg_text(cap_bind_txt, cbpos, "/tmp/base_bind", &cap_bind_cfg) == 0);
+    assert(cap_bind_cfg.n_binds == PC_OVL_MAX_BINDS);
+
+    /* 验证 /data/user/0/ 与 /data/data/ 双向别名剥离及 >8 KiB 配置解析 */
+    pc_ovl_cfg_t alias_cfg;
+    const char *alias_txt = "module=/data/user/0/io.test.app/files/mods/m1\n";
+    assert(pc_ovl_parse_cfg_text(alias_txt, strlen(alias_txt),
+                                 "/data/user/0/io.test.app/files/guest/rootfs", &alias_cfg) == 0);
+    char stripped[512];
+    assert(pc_ovl_strip_host_prefix(&alias_cfg,
+                                    "/data/data/io.test.app/files/guest/rootfs/system/build.prop",
+                                    stripped, sizeof(stripped)) == 1);
+    assert(strcmp(stripped, "/system/build.prop") == 0);
+    assert(pc_ovl_strip_host_prefix(&alias_cfg,
+                                    "/data/data/io.test.app/files/mods/m1/etc/a.conf",
+                                    stripped, sizeof(stripped)) == 1);
+    assert(strcmp(stripped, "/etc/a.conf") == 0);
+
     printf("overlay_test PASS\n");
     return 0;
 }

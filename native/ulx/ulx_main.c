@@ -204,6 +204,8 @@ void ulx_start(unsigned long *sp) {
     }
     pc_cred_from_slot();
     pc_overlay_init();
+    pc_ksu_init();
+    pc_meta_init();
 
     /* ---- 先装 handler，再装过滤器（已继承则不重复安装） ---- */
     if (pc_sigsys_install() != 0) die(120);

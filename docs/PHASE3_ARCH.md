@@ -227,6 +227,7 @@ _Static_assert(sizeof(pc_gpu_pace_t) == 16, "pc_gpu_pace_t abi");
 - **`getdents64()` 合并与稳定游标**：打开目录时按层构建规范化条目快照（去重保留最高优先级，剔除被 Whiteout 掩盖项与 `.wh.*` 自身），存入经 `pc_cloak_fd()` 保护的高槽位会话对象，确保多次 `getdents64` / `lseek` 分页稳定无漏无重。
 - **`dirfd` 规范化与防逃逸**：维护 `fd -> canonical_guest_path` 表，拦截 `*at(dirfd, pathname, ...)` 时先拼接再执行词法规范化与符号链接逐跳边界校验，越界 `../` 止于虚拟根或拒访。
 - **按 UID 视图隔离**：检查当前进程 `vuid` 的 `umount_modules` 标志；置位时直接绕过全部模块层仅访问基础层，并在 `/proc/self/maps` 合成过滤中剔除模块路径与内部库痕迹。
+- **边界与限制（M3-1a 实装口径）**：下层目录 `rename` 遵循 `redirect_dir=off` 语义返回 `-EXDEV`，下层符号链接 `rename` 在 `upper` 层重建；扩展属性（xattr）持久化留待 `M3-2a` Sidecar 元数据 DB；固定容量上限为 `PC_OVL_MAX_MODULES=16`、`PC_OVL_DIRFD_SLOTS=64`、`PC_OVL_SNAP_CAP=128 KiB`、`PC_OVL_NAMES_CAP=64 KiB`。
 
 ### 5.2 协议级 KernelSU 与宿主机无痕控制台（`native/engine/ksu_trap.c`）
 
@@ -254,7 +255,7 @@ _Static_assert(sizeof(pc_ksu_profile_t) == 216, "pc_ksu_profile_t abi");
 - **新版主协议**：在 `seccomp_filter` 拦截 `__NR_reboot`（`magic1 == 0xFEE1DEAD && magic2 == 0x28121969`）校验调用者 `vuid`；授权方获得由 `pc_cloak_fd()` 管理的虚拟匿名 `[ksu_driver]` FD，后续 `ioctl` 覆盖 `GET_INFO`、`GRANT_ROOT`、`GET_APP_PROFILE`、`SET_APP_PROFILE`、`UID_GRANTED`、`UID_SHOULD_UMNT`。
 - **可选旧版兼容**：`legacy_prctl_compat` 默认关闭；开启后仅授权 UID 响应 `prctl(0xDEADBEEF, ...)`，非授权 UID 恒定时间快速返回 `-EINVAL`。
 - **免 `su` 原地提权**：`GRANT_ROOT` 复用 `native/engine/cred.c` 的虚拟凭据结构，将 `euid/suid/fsuid` 设为 `target_uid`（默认 `0`）并调用 `sync_slot()`；磁盘零 `su` 二进制。
-- **控制面**：在 `native/include/pc/pc_ctl.h` 末尾追加 `PC_CTL_KSU_SYNC`、`PC_CTL_KSU_STATUS`、`PC_CTL_OVL_RELOAD`（维持 `SOCK_SEQPACKET` + `0600` + `SO_PEERCRED` 校验），由宿主 `KsuConsoleActivity` 读写本地加密/私有数据库后统一下发。
+- **控制面**：在 `native/include/pc/pc_ctl.h` 末尾追加 `PC_CTL_KSU_SYNC`、`PC_CTL_KSU_STATUS`、`PC_CTL_OVL_RELOAD`（维持 `SOCK_SEQPACKET` + `0600` + `SO_PEERCRED` 校验），由宿主 `KsuConsoleActivity` 读写本地加密/私有数据库后统一下发。Guest 侧 `ioctl(PC_KSU_IOCTL_SET_APP_PROFILE)` 恒返回 `-EPERM`，防止已授权 UID 越权修改他人策略。
 
 ### 5.3 模块生命周期、垫片与无 `ptrace` Zygisk API v4
 
@@ -284,7 +285,7 @@ typedef struct pc_meta_entry {
 _Static_assert(sizeof(pc_meta_entry_t) == 160, "pc_meta_entry_t abi");
 ```
 
-- **WAL 原子持久化**：变更先追加写入 `meta.wal` 并 `fdatasync()`，满阈值压缩为新 `meta.db.tmp` → `fsync()` → `rename()` 原子替换。进程强杀重启时重放未归档 WAL 记录。
+- **WAL 原子持久化与压缩阈值**：变更先追加写入 `meta.wal` 并 `fdatasync()`；单文件 `meta.wal` 达到 **`PC_META_WAL_COMPACT_BYTES = 65536`（64 KiB）** 时触发 `fcntl(F_SETLKW)` 互斥压缩（`meta.db.tmp` → `fsync()` → `rename()` 原子替换快照，再以空 `meta.wal.new` → `fsync()` → `rename()` 截断旧日志）。运行态引擎内存表上限为 **`PC_META_MAX_ITEMS = 2048`**，单路径键上限 **`PC_META_KEY_MAX = 512`**。进程强杀重启时重放未归档 WAL 记录；若末尾存在掉电半写或 CRC 校验失败记录，安全截断停止且保留全部已提交记录。
 - **`_a` / `_b` 槽位与离线工具**：实例 `slots.json` 维护活跃槽位与只读镜像哈希；`native/workbench/` 实现 Android Sparse（`0xED26FF3A`：RAW/FILL/DONT_CARE/CRC32）流式展开与 EROFS（`0xE0F5E1E2`）只读清单/文件提取。
 
 ### 6.2 事务级 Recovery v3 与一键安全模式
@@ -359,4 +360,4 @@ _Static_assert(sizeof(pc_meta_entry_t) == 160, "pc_meta_entry_t abi");
 | 编号 | 问题 | 推荐选项 | 最晚拍板点 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
 | `q3-1` | 若 `gVisor systrap` G0 闸门（5 工作日）未通过，如何处置 | **A（推荐）**：保留 `pc_backend_ops_t` 虚表与 `pc.gvisor=false` 默认值，暂不接入 gVisor，聚焦在成熟 C17 ULX 上完成 `M3-1` / `M3-2`；另带实测数据评估备选方案 | G0 闸门结束前 / 开启 `P3-0b` 前 | 已拍板（2026-12-26：G0 条件通过，热路径零 ptrace；默认仍走 ULX_C17，16KB 机自动回落，保留 pc.gvisor 开关） |
-| `q3-2` | 若 `DEV-A` 实测本机克隆因宿主 SELinux 无法构成完整 `DT_NEEDED` 闭包 | **A（推荐）**：如实展示体检缺口并拒绝组装，同时引导用户走官方 GSI 导入；不提供任何绕过权限或借壳提权入口 | 开启 `P3-2d` 前 | 待 Owner 确认 |
+| `q3-2` | 若 `DEV-A` 实测本机克隆因宿主 SELinux 无法构成完整 `DT_NEEDED` 闭包 | **A（推荐）**：如实展示体检缺口并拒绝组装，同时引导用户走官方 GSI 导入；不提供任何绕过权限或借壳提权入口 | 开启 `P3-2d` 前 | 按 PRD v1.1 `M3-2d` 方案 A 落地（待 Owner 复核签收） |

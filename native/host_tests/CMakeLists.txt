@@ -54,3 +54,32 @@ target_include_directories(backend_test PRIVATE ${PC_INC})
 # M3-1a 用户态多层 OverlayFS 规则解析、Whiteout 与 UID 隔离单测（可移植 C17）
 add_executable(overlay_test overlay_test.c)
 target_include_directories(overlay_test PRIVATE ${PC_INC})
+
+# M3-1b 协议级 KernelSU ABI、策略校验与恒定时间查表单测（可移植 C17）
+add_executable(ksu_test ksu_test.c)
+target_include_directories(ksu_test PRIVATE ${PC_INC})
+
+# M3-1c 无调试注入 Zygisk API v4 ABI 与回调顺序单测（可移植 C17）
+add_executable(zygisk_test zygisk_test.c)
+target_include_directories(zygisk_test PRIVATE ${PC_INC})
+
+# M3-2a 双态虚拟分区 Sidecar WAL DB、_a/_b 槽位、Sparse 与 EROFS 离线工具单测
+add_executable(meta_test meta_test.c)
+target_include_directories(meta_test PRIVATE ${PC_INC})
+target_link_libraries(meta_test PRIVATE pc_workbench)
+
+# M3-2c PhoneInjection resources.arsc / AXML / 路径白名单单测（可移植 C17）
+add_executable(phone_inj_test phone_inj_test.c)
+target_include_directories(phone_inj_test PRIVATE ${PC_INC})
+
+# M3-2d 免 Root 本机克隆 ELF64 DT_NEEDED / PT_INTERP / 闭包判定单测（可移植 C17）
+add_executable(elf_clone_test elf_clone_test.c)
+target_include_directories(elf_clone_test PRIVATE ${PC_INC})
+
+# M3-2e 崩溃排错输入校验、恒定时间令牌比对与脱敏泄露检测单测（可移植 C17）
+add_executable(crash_diag_test crash_diag_test.c)
+target_include_directories(crash_diag_test PRIVATE ${PC_INC})
+
+# M3-2b 事务级 Recovery v3 状态机、保留策略与路径校验单测（可移植 C17）
+add_executable(recovery_test recovery_test.c)
+target_include_directories(recovery_test PRIVATE ${PC_INC})

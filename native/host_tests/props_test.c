@@ -152,9 +152,15 @@ static int client(void) {
 int main(void) {
     setvbuf(stdout, 0, _IONBF, 0);
     char tmp[] = "/tmp/pcprops.XXXXXX";
-    if (!mkdtemp(tmp)) return 1;
-    snprintf(g_boot.root, sizeof g_boot.root, "%s/root", tmp);
-    snprintf(g_boot.run, sizeof g_boot.run, "%s/run", tmp);
+    char alt[128];
+    const char *base = tmp;
+    if (!mkdtemp(tmp)) {
+        snprintf(alt, sizeof alt, "/data/local/tmp/pcprops-%ld", (long)getpid());
+        if (mkdir(alt, 0700) != 0) return 1;
+        base = alt;
+    }
+    snprintf(g_boot.root, sizeof g_boot.root, "%s/root", base);
+    snprintf(g_boot.run, sizeof g_boot.run, "%s/run", base);
     mkdir(g_boot.root, 0700);
     mkdir(g_boot.run, 0700);
     put_file("system/etc/selinux/plat_property_contexts",
@@ -175,8 +181,23 @@ int main(void) {
         if (poll(&pf, 1, 20) > 0) boot_propsvc_read();
     }
     if (!WIFEXITED(st) || WEXITSTATUS(st)) g_fail++;
+
+    /* M3-1c: 验证 boot_prop_reset 可原地更新 ro.* 属性，且不破坏普通 setprop 的只读语义 */
+    const uint8_t *def_map = map_area("u:object_r:default_prop:s0");
+    CHECK(def_map != 0, "default_prop map for resetprop check");
+    CHECK(boot_prop_reset("ro.debuggable", "1") == 0, "boot_prop_reset ro.debuggable=1");
+    char got_val[64];
+    CHECK(boot_prop_get("ro.debuggable", got_val, sizeof got_val) == 0 && strcmp(got_val, "1") == 0,
+          "boot_prop_get returns updated ro.debuggable=1");
+    CHECK(def_map && strcmp(value_of(def_map, "ro.debuggable"), "1") == 0,
+          "shared mapping sees resetprop ro.debuggable=1");
+    CHECK(boot_prop_reset("ctl.start", "x") != 0, "boot_prop_reset rejects ctl.*");
+    CHECK(boot_prop_reset("ro.bad\nname", "1") != 0, "boot_prop_reset rejects invalid name");
+    CHECK(boot_prop_reset("ro.badval", "a\nb") != 0, "boot_prop_reset rejects control char value");
+    CHECK(boot_prop_set("ro.debuggable", "0") == 0x0B, "regular setprop still blocks ro.*");
+
     char cmd[128];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", tmp);
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", base);
     if (system(cmd)) g_fail++;
     printf("props_test: %s\n", g_fail ? "FAILED" : "PASS");
     return g_fail ? 1 : 0;

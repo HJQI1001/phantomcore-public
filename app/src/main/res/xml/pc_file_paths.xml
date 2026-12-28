@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PhantomCore M3-2e: 最小化文件共享目录，仅开放缓存下 diag_exports/ 与 share_staging/ -->
+<paths>
+    <cache-path name="diag_exports" path="diag_exports/" />
+    <cache-path name="share_staging" path="share_staging/" />
+</paths>

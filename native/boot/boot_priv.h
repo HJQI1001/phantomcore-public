@@ -34,6 +34,8 @@ int boot_rootfs_gate(void);    /* P1b：启动前 rootfs ELF 与页大小门禁�
 void boot_rlimit(void);
 int boot_props_init(void);
 int boot_prop_set(const char *name, const char *value); /* 返回 property_service 结果码 */
+int boot_prop_reset(const char *name, const char *value); /* M3-1c：支持 ro.* 原地原子更新 */
+int boot_prop_get(const char *name, char *out, size_t cap); /* M3-1c：读取共享属性区当前值 */
 int boot_propsvc_init(void);
 int boot_propsvc_fd(void);
 void boot_propsvc_read(void);

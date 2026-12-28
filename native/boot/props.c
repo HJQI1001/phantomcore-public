@@ -360,6 +360,47 @@ int boot_prop_set(const char *name, const char *value) {
     return PROP_SUCCESS;
 }
 
+static int value_safe(const char *v) {
+    size_t l = strlen(v);
+    if (l >= PROP_VALUE_MAX) return 0;
+    for (size_t i = 0; i < l; i++) {
+        unsigned char c = (unsigned char)v[i];
+        if (c < 0x20u || c == 0x7Fu) return 0;
+    }
+    return 1;
+}
+
+/* M3-1c: 虚拟 resetprop 原地更新（仅绕过 ro.* 限制，保留名称/控制字符/长度校验） */
+int boot_prop_reset(const char *name, const char *value) {
+    if (!name || !value || !name_ok(name)) return -EINVAL;
+    if (!strncmp(name, "ctl.", 4)) return -EPERM;
+    if (!value_safe(value)) return -EINVAL;
+    if (!g_serial.mem) return -EIO;
+    ctxfile_t *c = ctx_file(context_for(name), PA_SIZE);
+    if (!c) return -EIO;
+    if (parea_add(&c->area, name, value) != 0) return -ENOSPC;
+    uint32_t *serial = (uint32_t *)g_serial.mem + 1;
+    __atomic_store_n(serial, __atomic_load_n(serial, __ATOMIC_RELAXED) + 1, __ATOMIC_RELEASE);
+    futex_wake_all(serial);
+    return 0;
+}
+
+/* M3-1c: 从共享属性区读取属性当前值 */
+int boot_prop_get(const char *name, char *out, size_t cap) {
+    if (!name || !out || cap == 0u || !name_ok(name)) return -EINVAL;
+    ctxfile_t *c = ctx_find(context_for(name));
+    if (!c) return -ENOENT;
+    pa_bt_t *node = parea_node(&c->area, name, 0);
+    if (!node || !node->prop) return -ENOENT;
+    const uint8_t *pi = c->area.mem + PA_HDR + node->prop;
+    const char *val = (const char *)(pi + 4);
+    size_t vl = strnlen(val, PROP_VALUE_MAX - 1);
+    if (vl + 1u > cap) return -ENOSPC;
+    memcpy(out, val, vl);
+    out[vl] = '\0';
+    return 0;
+}
+
 int boot_propsvc_fd(void) { return g_svc; }
 
 int boot_propsvc_init(void) {

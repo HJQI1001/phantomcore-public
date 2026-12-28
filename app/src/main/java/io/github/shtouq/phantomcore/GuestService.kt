@@ -3,6 +3,7 @@ package io.github.shtouq.phantomcore
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.ComponentName
 import android.content.Context
@@ -67,14 +68,27 @@ class GuestService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun notification(): Notification {
+    private fun notification(session: io.github.shtouq.phantomcore.diag.GuestStopReceiver.Session? = io.github.shtouq.phantomcore.diag.GuestStopReceiver.currentSession()): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "PhantomCore guest", NotificationManager.IMPORTANCE_LOW))
-        return Notification.Builder(this, CHANNEL)
+        val builder = Notification.Builder(this, CHANNEL)
             .setContentTitle("PhantomCore")
             .setContentText("Guest running")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .build()
+        if (session != null) {
+            val stopIntent = Intent(this, io.github.shtouq.phantomcore.diag.GuestStopReceiver::class.java)
+                .setAction(io.github.shtouq.phantomcore.diag.GuestStopReceiver.ACTION_STOP_GUEST)
+                .putExtra(io.github.shtouq.phantomcore.diag.GuestStopReceiver.EXTRA_ACTION_TOKEN, session.actionToken)
+                .putExtra(io.github.shtouq.phantomcore.diag.GuestStopReceiver.EXTRA_INSTANCE_ID, session.instanceId)
+            val pi = PendingIntent.getBroadcast(
+                this,
+                0,
+                stopIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(Notification.Action.Builder(null, "Stop", pi).build())
+        }
+        return builder.build()
     }
 
     private fun writeGpuSession(backend: String, sessionId: Long) {
@@ -278,11 +292,24 @@ class GuestService : Service() {
             starting = true
             epoch = startEpoch
             clearGpuRunFiles()
+            // 每次启动签发一次性随机停止令牌并更新前台通知动作
+            val sess = io.github.shtouq.phantomcore.diag.GuestStopReceiver.issueSession(SafeMode.DEFAULT_INSTANCE)
+            getSystemService(NotificationManager::class.java).notify(1, notification(sess))
         }
         Thread({
             try {
                 val verify = RootfsInstaller.verifyRootfs(this)
                 val deployed = RootfsInstaller.deployGuestPrograms(this)
+                val recState = RecoveryManager.recoverUnfinishedOnBoot(this)
+                val safeMode = SafeMode.isEnabled(this)
+                if (safeMode) {
+                    SafeMode.applyRuntimeSuppression(this)
+                    Log.w(TAG, "SafeMode active: skipped KSU policy, module overlay, and Zygisk")
+                } else {
+                    SafeMode.clearRuntimeSuppression(this)
+                    io.github.shtouq.phantomcore.ksu.KsuRepository.syncLocalPolicyFile(this)
+                    io.github.shtouq.phantomcore.ksu.ModuleInstaller.syncOverlayModules(this)
+                }
                 val ppk = PpkDetector.detectBeforeGuestStart(this)
                 val sessionId = System.currentTimeMillis()
                 // 在独立 :gpu_probe 进程中执行能力探测
@@ -298,7 +325,7 @@ class GuestService : Service() {
                 }
                 writeGpuSession(activeBackend, sessionId)
                 val hwOk = startHwBridge()
-                Log.i(TAG, "$verify; deployed=$deployed; ppk=${ppk.state}; gpu=$activeBackend (${gpu.reason}); hw=$hwOk")
+                Log.i(TAG, "$verify; deployed=$deployed; rec=$recState; safeMode=$safeMode; ppk=${ppk.state}; gpu=$activeBackend (${gpu.reason}); hw=$hwOk")
                 if (epoch != startEpoch) {
                     stopHwBridge()
                     stopGpuSlot()
@@ -327,9 +354,54 @@ class GuestService : Service() {
                         startFrameLog()
                         val p = pb.start()
                         process = p
+                        val watchEpoch = epoch
                         Thread {
-                            p.inputStream.bufferedReader().forEachLine { Log.i("PC_INIT_OUT", it) }
-                            Log.i(TAG, "supervisor exited: ${p.waitFor()}")
+                            val pids = File(filesDir, "run/pids.json")
+                            val deadline = System.currentTimeMillis() + 30_000L
+                            var recorded = false
+                            while (System.currentTimeMillis() < deadline && watchEpoch == startEpoch && p.isAlive) {
+                                try {
+                                    if (pids.isFile && pids.readText(Charsets.UTF_8).contains("\"ready\":1")) {
+                                        RecoveryManager.recordColdBootResult(this@GuestService, true)
+                                        recorded = true
+                                        break
+                                    }
+                                } catch (_: Throwable) {}
+                                try { Thread.sleep(250L) } catch (_: InterruptedException) { break }
+                            }
+                            if (!recorded && watchEpoch == startEpoch && !p.isAlive) {
+                                RecoveryManager.recordColdBootResult(this@GuestService, false)
+                            }
+                        }.start()
+                        val exitWatchEpoch = epoch
+                        Thread {
+                            val framePat = Regex("""lib[A-Za-z0-9_.-]+\.so\+0x[0-9a-fA-F]+""")
+                            try {
+                                p.inputStream.bufferedReader().forEachLine { line ->
+                                    Log.i("PC_INIT_OUT", line)
+                                    if (framePat.containsMatchIn(line) ||
+                                        line.contains("Fatal signal") ||
+                                        line.contains("SIGSEGV") ||
+                                        line.contains("SIGABRT")
+                                    ) {
+                                        io.github.shtouq.phantomcore.diag.CrashReportBundle.recordCrashEvent(
+                                            this@GuestService, "supervisor_out", line
+                                        )
+                                    }
+                                }
+                            } catch (_: java.io.IOException) {
+                                // 停止阶段销毁子进程会触发管道 read interrupted，属预期退出
+                            }
+                            try {
+                                val rc = p.waitFor()
+                                Log.i(TAG, "supervisor exited: $rc")
+                                if (rc != 0 && exitWatchEpoch == startEpoch) {
+                                    io.github.shtouq.phantomcore.diag.CrashReportBundle.recordCrashEvent(
+                                        this@GuestService, "supervisor_exit", "exit_rc=$rc"
+                                    )
+                                }
+                            } catch (_: InterruptedException) {
+                            }
                         }.start()
                         Log.i(TAG, "supervisor started: ${exe.absolutePath}")
                     } catch (t: Throwable) {
@@ -354,6 +426,7 @@ class GuestService : Service() {
 
     @Synchronized
     private fun stopGuest() {
+        io.github.shtouq.phantomcore.diag.GuestStopReceiver.clearSession()
         CtlClient.call(filesDir.absolutePath, CtlClient.CMD_STOP)
         process?.let {
             try { it.destroy() } catch (_: Throwable) {}
@@ -362,6 +435,8 @@ class GuestService : Service() {
         stopHwBridge()
         stopGpuSlot()
         clearGpuRunFiles()
+        val pruned = try { RecoveryManager.pruneExpiredBackupsOnShutdown(this) } catch (_: Throwable) { 0 }
+        if (pruned > 0) Log.i(TAG, "shutdown pruned $pruned expired backup snapshot(s)")
     }
 
     override fun onDestroy() {

@@ -124,6 +124,7 @@ long pc_selinux_attr_current(int32_t vpid, long flags);
 /* ---- cred.c ---- */
 long pc_cred_syscall(long nr, const uint64_t a[6]);
 void pc_cred_from_slot(void);
+void pc_cred_grant_ksu(uint32_t target_uid, uint32_t target_gid);
 
 /* ---- proc.c ---- */
 long pc_sys_clone(const uint64_t a[6], void *uc);
@@ -143,6 +144,7 @@ long pc_fb_open(long flags);
 
 /* ---- overlay.c ---- */
 void pc_overlay_init(void);
+void pc_overlay_reload(void);
 void pc_overlay_after_fork(void);
 int  pc_overlay_active(void);
 int  pc_overlay_strip_host_prefix(const char *host, char *out, size_t cap);
@@ -156,6 +158,28 @@ int  pc_overlay_dirfd_guest_path(long fd, char *out, size_t cap);
 long pc_overlay_getdents64(long fd, void *ubuf, size_t count);
 int  pc_overlay_should_filter_maps(void);
 int  pc_overlay_hide_maps_line(const char *line, size_t len);
+
+/* ---- ksu_trap.c ---- */
+void pc_ksu_init(void);
+void pc_ksu_after_fork(void);
+int  pc_ksu_is_fd(long fd);
+long pc_ksu_ioctl(long fd, unsigned long cmd, void *arg);
+long pc_ksu_reboot(const uint64_t a[6]);
+long pc_ksu_prctl(const uint64_t a[6]);
+
+/* ---- meta_hook.c ---- */
+void pc_meta_init(void);
+void pc_meta_after_fork(void);
+void pc_meta_apply_stat(const char *guest_path, uint32_t *uid, uint32_t *gid,
+                        uint32_t *mode, uint64_t *rdev);
+void pc_meta_apply_statx(const char *guest_path, struct statx *sx);
+long pc_meta_on_chmod(const char *guest_path, const char *host_path, uint32_t mode);
+long pc_meta_on_chown(const char *guest_path, const char *host_path, uint32_t uid, uint32_t gid);
+long pc_meta_on_mknod(const char *guest_path, const char *host_path, uint32_t mode, uint64_t rdev);
+void pc_meta_on_unlink(const char *guest_path);
+void pc_meta_on_rename(const char *old_guest, const char *new_guest);
+long pc_meta_xattr(long nr, const char *guest_path, const char *host_path,
+                   const uint64_t a[6], int is_fd);
 
 /* ---- fdcloak.c ---- */
 long pc_cloak_fd(long fd);    /* 搬到高槽位（不带 CLOEXEC，execve 后仍有效）并关闭原 fd，返回新 fd 或 -errno */

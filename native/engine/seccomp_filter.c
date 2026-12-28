@@ -30,10 +30,16 @@ size_t pc_build_filter(struct sock_filter *f, uintptr_t lo, uintptr_t hi, uint32
     RET(SECCOMP_RET_ALLOW);
     LD(offsetof(struct seccomp_data, nr));
     /* 2. 带参数条件的规则；每段结束时重新装载 nr */
-    JMP(BPF_JEQ, PC_NR_ioctl, 0, 5);            /* 仅 binder ioctl: type 'b' */
+    JMP(BPF_JEQ, PC_NR_ioctl, 0, 6);            /* binder ioctl ('b') 与 KSU 驱动 ioctl ('K') */
     LD(ARG_LO(1));
     f[n++] = (struct sock_filter)BPF_STMT(BPF_ALU|BPF_AND|BPF_K, 0xff00u);
-    JMP(BPF_JEQ, (uint32_t)'b' << 8, 0, 1);
+    JMP(BPF_JEQ, (uint32_t)'b' << 8, 1, 0);
+    JMP(BPF_JEQ, (uint32_t)'K' << 8, 0, 1);
+    RET(TRAP);
+    RET(SECCOMP_RET_ALLOW);
+    JMP(BPF_JEQ, PC_NR_prctl, 0, 4);            /* 仅拦截旧版 KSU 魔数 0xDEADBEEF，普通 prctl 零开销直通 */
+    LD(ARG_LO(0));
+    JMP(BPF_JEQ, 0xDEADBEEFu, 0, 1);
     RET(TRAP);
     RET(SECCOMP_RET_ALLOW);
     JMP(BPF_JEQ, PC_NR_mmap, 0, 4);             /* libbinder 事务区映射 */
@@ -86,7 +92,7 @@ size_t pc_build_filter(struct sock_filter *f, uintptr_t lo, uintptr_t hi, uint32
     TRAP_NR(PC_NR_renameat); TRAP_NR(PC_NR_renameat2); TRAP_NR(PC_NR_statfs);
     TRAP_NR(PC_NR_truncate); TRAP_NR(PC_NR_fchmodat); TRAP_NR(PC_NR_fchownat);
     TRAP_NR(PC_NR_utimensat); TRAP_NR(PC_NR_connect); TRAP_NR(PC_NR_bind);
-    TRAP_NR(PC_NR_execve);
+    TRAP_NR(PC_NR_execve); TRAP_NR(PC_NR_reboot);
     TRAP_NR(PC_NR_wait4); TRAP_NR(PC_NR_waitid); TRAP_NR(PC_NR_kill); TRAP_NR(PC_NR_tkill);
     TRAP_NR(PC_NR_tgkill); TRAP_NR(PC_NR_rt_sigqueueinfo); TRAP_NR(PC_NR_rt_tgsigqueueinfo);
     TRAP_NR(PC_NR_rt_sigaction); TRAP_NR(PC_NR_rt_sigprocmask);

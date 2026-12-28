@@ -14,6 +14,11 @@ object CtlClient {
     const val CMD_VPID_DUMP = 7
     const val CMD_BINDERD_STATS = 8
     const val CMD_FDMAP_DUMP = 9
+    const val CMD_KSU_SYNC = 10
+    const val CMD_KSU_STATUS = 11
+    const val CMD_OVL_RELOAD = 12
+    const val CMD_RESETPROP = 13
+    const val CMD_VMOUNT = 14
 
     @Volatile
     var loaded = false

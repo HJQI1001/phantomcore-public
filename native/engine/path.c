@@ -93,11 +93,39 @@ static long fd_host_path(long fd, char *out, size_t cap) {
     return n;
 }
 
+/* 匹配宿主目录前缀，兼容 Android /data/user/0/ 与 /data/data/ 双向别名 */
+static int match_host_prefix(const char *host, const char *pref, size_t plen, const char **rest_out) {
+    if (!host || !pref || plen == 0u) return 0;
+    if (strncmp(host, pref, plen) == 0 && (host[plen] == '\0' || host[plen] == '/')) {
+        *rest_out = host + plen;
+        return 1;
+    }
+    static const char kUser0[] = "/data/user/0/";
+    static const char kData[]  = "/data/data/";
+    const size_t l_u0 = sizeof(kUser0) - 1u;
+    const size_t l_dt = sizeof(kData) - 1u;
+    if (plen > l_u0 && strncmp(pref, kUser0, l_u0) == 0 && strncmp(host, kData, l_dt) == 0) {
+        size_t tail = plen - l_u0;
+        if (strncmp(host + l_dt, pref + l_u0, tail) == 0 &&
+            (host[l_dt + tail] == '\0' || host[l_dt + tail] == '/')) {
+            *rest_out = host + l_dt + tail;
+            return 1;
+        }
+    } else if (plen > l_dt && strncmp(pref, kData, l_dt) == 0 && strncmp(host, kUser0, l_u0) == 0) {
+        size_t tail = plen - l_dt;
+        if (strncmp(host + l_u0, pref + l_dt, tail) == 0 &&
+            (host[l_u0 + tail] == '\0' || host[l_u0 + tail] == '/')) {
+            *rest_out = host + l_u0 + tail;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void pc_path_to_guest(const char *host, char *out, size_t cap) {
     if (pc_overlay_strip_host_prefix(host, out, cap)) return;
-    if (g_pc.root_len && strncmp(host, g_pc.root, g_pc.root_len) == 0 &&
-        (host[g_pc.root_len] == 0 || host[g_pc.root_len] == '/')) {
-        const char *rest = host + g_pc.root_len;
+    const char *rest = 0;
+    if (g_pc.root_len && match_host_prefix(host, g_pc.root, g_pc.root_len, &rest)) {
         pc_strlcpy(out, rest[0] ? rest : "/", cap);
         return;
     }
@@ -106,12 +134,11 @@ void pc_path_to_guest(const char *host, char *out, size_t cap) {
     pc_sb_init(&sb, tmp, sizeof tmp);
     pc_sb_str(&sb, g_pc.run_dir);
     pc_sb_str(&sb, "/gs");
-    size_t gl = sb.len;
-    if (strncmp(host, tmp, gl) == 0 && (host[gl] == 0 || host[gl] == '/')) {
+    if (match_host_prefix(host, tmp, sb.len, &rest)) {
         pc_sb_t o;
         pc_sb_init(&o, out, cap);
         pc_sb_str(&o, "/dev/socket");
-        pc_sb_str(&o, host + gl);
+        pc_sb_str(&o, rest);
         return;
     }
     /* 其他宿主路径原样返回（例如匿名 fd、memfd） */
@@ -282,18 +309,34 @@ int pc_path_resolve(long dirfd, const char *path, int follow, pc_pathbuf_t *pb, 
 }
 
 /* ---------------- stat 结果修正 ---------------- */
+static int classify(const char *g);
+
 static void fix_stat(struct stat *st, const char *guest) {
     st->st_uid = 0;
     st->st_gid = 0;
-    (void)guest;
+    if (guest && classify(guest) == PC_PK_ROOT) {
+        uint32_t uid = st->st_uid, gid = st->st_gid, mode = st->st_mode;
+        uint64_t rdev = (uint64_t)st->st_rdev;
+        pc_meta_apply_stat(guest, &uid, &gid, &mode, &rdev);
+        st->st_uid = uid;
+        st->st_gid = gid;
+        st->st_mode = mode;
+        st->st_rdev = (dev_t)rdev;
+    }
 }
-/* bionic 属性区要求 st_uid=st_gid=0，已由 fix_stat 满足 */
-
-struct pc_statx_min { uint32_t mask, blksize; uint64_t attributes; uint32_t nlink, uid, gid; };
+/* bionic 属性区默认要求 st_uid=st_gid=0，无 Sidecar 覆盖时保持不变 */
 
 static long do_fstat_fd(long fd, struct stat *st, long flags) {
     long r = pc_sys4(__NR_newfstatat, fd, "", st, flags | PC_AT_EMPTY_PATH);
-    if (r == 0) fix_stat(st, 0);
+    if (r == 0) {
+        pc_pathbuf_t *pb = pc_buf_get();
+        if (pc_fd_guest_path(fd, pb->a, PC_PATH_MAX) == 0) {
+            fix_stat(st, pb->a);
+        } else {
+            fix_stat(st, 0);
+        }
+        pc_buf_put(pb);
+    }
     return r;
 }
 
@@ -420,12 +463,20 @@ long pc_path_syscall(long nr, const uint64_t a[6]) {
 
     case PC_NR_statx: {
         long flags = (long)a[2];
+        int is_empty = (flags & PC_AT_EMPTY_PATH) && a[1] && ((const char *)a[1])[0] == 0;
+        int is_v = 0;
         pb = pc_buf_get();
-        if ((flags & PC_AT_EMPTY_PATH) && a[1] && ((const char *)a[1])[0] == 0) {
+        if (is_empty) {
             r = pc_sys5(__NR_statx, (long)a[0], "", flags, a[3], a[4]);
+            if (r == 0 && pc_fd_guest_path((long)a[0], pb->a, PC_PATH_MAX) == 0) {
+                kind = classify(pb->a);
+            } else {
+                kind = -1;
+            }
         } else {
             r = pc_path_resolve((long)a[0], (const char *)a[1], !(flags & AT_SYMLINK_NOFOLLOW), pb, &kind);
             if (r == 0 && is_vdev(kind)) {
+                is_v = 1;
                 r = a[4] ? vdev_statx(kind, (struct statx *)a[4]) : -EFAULT;
             } else if (r == 0) {
                 if (kind == PC_PK_PROC) pc_proc_open_stat_prepare(pb);
@@ -433,10 +484,13 @@ long pc_path_syscall(long nr, const uint64_t a[6]) {
                             a[3], a[4]);
             }
         }
-        if (r == 0 && a[4]) {
-            struct pc_statx_min *sx = (struct pc_statx_min *)a[4];
-            sx->uid = 0;
-            sx->gid = 0;
+        if (r == 0 && !is_v && a[4]) {
+            struct statx *sx = (struct statx *)a[4];
+            sx->stx_uid = 0;
+            sx->stx_gid = 0;
+            if (kind == PC_PK_ROOT) {
+                pc_meta_apply_statx(pb->a, sx);
+            }
         }
         pc_buf_put(pb);
         return r;
@@ -568,20 +622,28 @@ long pc_path_syscall(long nr, const uint64_t a[6]) {
         follow = !((long)(nr == PC_NR_utimensat ? a[3] : a[4]) & AT_SYMLINK_NOFOLLOW);
         break;
     case PC_NR_fchmodat:
-        follow = !((long)a[3] & AT_SYMLINK_NOFOLLOW);
-        break;
-    case 6: case 7: case 8: /* l*xattr */
-        follow = 0;
-        break;
-    case 5: case 9: case 10: case 11: /* 路径 xattr */
-    case 13: case 14: case 15: case 16:
+        /* Linux __NR_fchmodat 为三参接口（dirfd, path, mode），默认跟随符号链接 */
         follow = 1;
         break;
-    case 12: /* fremovexattr? 不处理 */ break;
+    case __NR_lsetxattr: case __NR_lgetxattr: case __NR_llistxattr: case __NR_lremovexattr:
+        follow = 0;
+        break;
+    case __NR_setxattr: case __NR_getxattr: case __NR_listxattr: case __NR_removexattr:
+        follow = 1;
+        break;
     default: break;
     }
-    /* fd 类 xattr（fsetxattr=6? 见下表）直接直通 */
-    if (nr == 7 || nr == 10 || nr == 13 || nr == 16) {
+    /* fd 类 xattr（fsetxattr/fgetxattr/flistxattr/fremovexattr）先查 Sidecar security.selinux */
+    if (nr == __NR_fsetxattr || nr == __NR_fgetxattr ||
+        nr == __NR_flistxattr || nr == __NR_fremovexattr) {
+        if (pc_fd_guest_path((long)a[0], pb->a, PC_PATH_MAX) == 0 &&
+            classify(pb->a) == PC_PK_ROOT) {
+            long mr = pc_meta_xattr(nr, pb->a, 0, a, 1);
+            if (mr != PC_PASS_DEFAULT) {
+                pc_buf_put(pb);
+                return mr;
+            }
+        }
         pc_buf_put(pb);
         return pc_sys5(nr, a[0], a[1], a[2], a[3], a[4]);
     }
@@ -597,6 +659,7 @@ long pc_path_syscall(long nr, const uint64_t a[6]) {
     if (is_ovl_mut && kind == PC_PK_ROOT) {
         if (nr == PC_NR_unlinkat) {
             r = pc_overlay_unlinkat(pb->a, (long)a[2]);
+            if (r == 0) pc_meta_on_unlink(pb->a);
             pc_buf_put(pb);
             return r;
         }
@@ -607,6 +670,7 @@ long pc_path_syscall(long nr, const uint64_t a[6]) {
             if (r == 0) {
                 long rflags = (nr == PC_NR_renameat2) ? (long)a[4] : 0;
                 r = pc_overlay_rename(pb->a, p2->a, rflags);
+                if (r == 0) pc_meta_on_rename(pb->a, p2->a);
             }
             pc_buf_put(p2);
             pc_buf_put(pb);
@@ -645,14 +709,19 @@ long pc_path_syscall(long nr, const uint64_t a[6]) {
         r = pc_sys3(nr, PC_AT_FDCWD, pb->b, a[2]);
         break;
     case PC_NR_mknodat:
-        r = pc_sys4(nr, PC_AT_FDCWD, pb->b, a[2], a[3]);
+        if (kind == PC_PK_ROOT && (S_ISCHR(a[2]) || S_ISBLK(a[2]))) {
+            r = pc_meta_on_mknod(pb->a, pb->b, (uint32_t)a[2], a[3]);
+        } else {
+            r = pc_sys4(nr, PC_AT_FDCWD, pb->b, a[2], a[3]);
+        }
         break;
     case PC_NR_unlinkat:
         r = pc_sys3(nr, PC_AT_FDCWD, pb->b, a[2]);
+        if (r == 0 && kind == PC_PK_ROOT) pc_meta_on_unlink(pb->a);
         break;
     case PC_NR_symlinkat:
-        /* 链接内容是 Guest 视角字符串，原样保存 */
-        r = pc_sys3(nr, a[0], pb->b, a[2]);
+        /* 链接内容是 Guest 视角字符串，原样保存；symlinkat(target, newdirfd, linkpath) */
+        r = pc_sys3(nr, a[0], PC_AT_FDCWD, pb->b);
         break;
     case PC_NR_faccessat:
         r = pc_sys4(nr, PC_AT_FDCWD, pb->b, a[2], AT_SYMLINK_NOFOLLOW);
@@ -661,7 +730,11 @@ long pc_path_syscall(long nr, const uint64_t a[6]) {
         r = pc_sys4(nr, PC_AT_FDCWD, pb->b, a[2], (a[3] & ~(uint64_t)AT_SYMLINK_NOFOLLOW) | AT_SYMLINK_NOFOLLOW);
         break;
     case PC_NR_fchmodat:
-        r = pc_sys4(nr, PC_AT_FDCWD, pb->b, a[2], AT_SYMLINK_NOFOLLOW);
+        if (kind == PC_PK_ROOT) {
+            r = pc_meta_on_chmod(pb->a, pb->b, (uint32_t)a[2]);
+        } else {
+            r = pc_sys4(nr, PC_AT_FDCWD, pb->b, a[2], 0);
+        }
         break;
     case PC_NR_statfs:
         r = pc_sys2(nr, pb->b, a[1]);
@@ -670,8 +743,12 @@ long pc_path_syscall(long nr, const uint64_t a[6]) {
         r = pc_sys4(nr, PC_AT_FDCWD, pb->b, a[2], AT_SYMLINK_NOFOLLOW);
         break;
     case PC_NR_fchownat:
-        /* 虚拟 root 才允许改属主；宿主属主不变，仅做权限判定 */
-        r = g_pc.euid == 0 ? 0 : -EPERM;
+        if (kind == PC_PK_ROOT) {
+            r = pc_meta_on_chown(pb->a, pb->b, (uint32_t)a[2], (uint32_t)a[3]);
+        } else {
+            /* 虚拟 root 才允许改属主；宿主属主不变，仅做权限判定 */
+            r = g_pc.euid == 0 ? 0 : -EPERM;
+        }
         break;
     case PC_NR_linkat: case PC_NR_renameat: case PC_NR_renameat2: {
         /* 第二个路径 */
@@ -684,12 +761,22 @@ long pc_path_syscall(long nr, const uint64_t a[6]) {
             if (nr == PC_NR_linkat) r = pc_sys5(nr, PC_AT_FDCWD, pb->b, PC_AT_FDCWD, p2->b, 0);
             else if (nr == PC_NR_renameat) r = pc_sys4(nr, PC_AT_FDCWD, pb->b, PC_AT_FDCWD, p2->b);
             else r = pc_sys5(nr, PC_AT_FDCWD, pb->b, PC_AT_FDCWD, p2->b, a[4]);
+            if (r == 0 && (nr == PC_NR_renameat || nr == PC_NR_renameat2) && kind == PC_PK_ROOT) {
+                pc_meta_on_rename(pb->a, p2->a);
+            }
         }
         pc_buf_put(p2);
         break;
     }
     default:
         if (nr >= 5 && nr <= 16) { /* setxattr/getxattr/listxattr/removexattr 路径类 */
+            if (kind == PC_PK_ROOT) {
+                long mr = pc_meta_xattr(nr, pb->a, pb->b, a, 0);
+                if (mr != PC_PASS_DEFAULT) {
+                    r = mr;
+                    break;
+                }
+            }
             r = pc_sys5(nr, pb->b, a[1], a[2], a[3], a[4]);
             break;
         }
